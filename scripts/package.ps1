@@ -12,6 +12,9 @@ try {
   $job = Join-Path $temporary 'App_Data\jobs\triggered\cleanup'
   New-Item -ItemType Directory -Path $job -Force | Out-Null
   Copy-Item -Path (Join-Path $root 'webjob\*') -Destination $job
+  $launcher = Join-Path $job 'run.sh'
+  [IO.File]::WriteAllText($launcher, [IO.File]::ReadAllText($launcher).Replace("`r`n", "`n"),
+    [Text.UTF8Encoding]::new($false))
   Push-Location $temporary
   try {
     npm ci --omit=dev --ignore-scripts --no-audit
