@@ -3,6 +3,62 @@
 const crypto = require("node:crypto");
 const { DefaultAzureCredential } = require("@azure/identity");
 const { BlobServiceClient } = require("@azure/storage-blob");
+const { TableClient } = require("@azure/data-tables");
+const nodemailer = require("nodemailer");
+
+function createOtpStore(table) {
+  const rowKey = address => crypto.createHash("sha256").update(address).digest("hex");
+  return {
+    async read(address) {
+      try {
+        const entity = await table.getEntity("otp", rowKey(address));
+        if (entity.email !== address) throw new Error("OTP correlation mismatch.");
+        return JSON.parse(entity.challenge);
+      } catch (error) {
+        if (error.statusCode === 404) return null;
+        throw error;
+      }
+    },
+    async write(address, challenge) {
+      await table.upsertEntity({
+        partitionKey: "otp", rowKey: rowKey(address), email: address,
+        expiresUtc: new Date(challenge.expires).toISOString(), challenge: JSON.stringify(challenge)
+      }, "Replace");
+    },
+    async purge(before) {
+      for await (const entity of table.listEntities({
+        queryOptions: { filter: `PartitionKey eq 'otp' and expiresUtc lt '${new Date(before).toISOString()}'` }
+      })) {
+        try {
+          await table.deleteEntity(entity.partitionKey, entity.rowKey, { etag: entity.etag });
+        } catch (error) {
+          if (![404, 412].includes(error.statusCode)) throw error;
+        }
+      }
+    }
+  };
+}
+
+function createMailer(env, transportFactory = nodemailer.createTransport) {
+  if (!env.SMTP_HOST || !env.SMTP_FROM) throw new Error("SMTP_HOST and SMTP_FROM are required.");
+  if (Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) throw new Error("Configure both SMTP credentials or neither.");
+  const port = Number(env.SMTP_PORT || 587);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid SMTP port.");
+  const transport = transportFactory({
+    host: env.SMTP_HOST, port, secure: port === 465,
+    requireTLS: true,
+    tls: { minVersion: "TLSv1.2", rejectUnauthorized: true },
+    ...(env.SMTP_USER ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASSWORD } } : {}),
+    connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 30000,
+    logger: false, debug: false
+  });
+  return async (to, subject, plainText) => {
+    const result = await transport.sendMail({ from: env.SMTP_FROM, to, subject, text: plainText });
+    if (result.rejected?.length || result.accepted?.length !== to.length) {
+      throw new Error("SMTP relay did not accept all recipients.");
+    }
+  };
+}
 
 function createServices(env) {
   const credential = new DefaultAzureCredential(
@@ -11,6 +67,10 @@ function createServices(env) {
   const blobs = new BlobServiceClient(
     `https://${env.STORAGE_ACCOUNT_NAME}.blob.core.windows.net`, credential
   );
+  const otpStore = createOtpStore(new TableClient(
+    `https://${env.STORAGE_ACCOUNT_NAME}.table.core.windows.net`,
+    env.OTP_TABLE_NAME || "OtpChallenges", credential
+  ));
   const client = (container, name) => blobs.getContainerClient(container).getBlockBlobClient(name);
   const store = {
     async read(container, name) {
@@ -70,43 +130,7 @@ function createServices(env) {
     }
   };
 
-  async function sendMail(to, subject, plainText) {
-    if (!env.EMAIL_ENDPOINT || !env.EMAIL_SENDER) throw new Error("Email delivery is not configured.");
-    const token = await credential.getToken("https://communication.azure.com/.default");
-    const response = await fetch(`${env.EMAIL_ENDPOINT.replace(/\/$/, "")}/emails:send?api-version=2023-03-31`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        senderAddress: env.EMAIL_SENDER,
-        recipients: { to: to.map(address => ({ address })) },
-        content: { subject, plainText }
-      }),
-      signal: AbortSignal.timeout(30000)
-    });
-    if (!response.ok) throw new Error(`Email service rejected delivery (${response.status}).`);
-  }
-
-  async function startScan(uploadId) {
-    const token = await credential.getToken("https://management.azure.com/.default");
-    const response = await fetch(`https://management.azure.com${env.SCAN_JOB_ID}/start?api-version=2024-03-01`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ containers: [{
-        name: env.SCAN_CONTAINER_NAME || "job-clamav-scan",
-        image: env.SCANNER_IMAGE,
-        resources: { cpu: 2, memory: "4Gi" },
-        env: [
-          { name: "UPLOAD_ID", value: uploadId },
-          { name: "STORAGE_ACCOUNT_NAME", value: env.STORAGE_ACCOUNT_NAME },
-          { name: "AZURE_CLIENT_ID", value: env.AZURE_CLIENT_ID }
-        ]
-      }] }),
-      signal: AbortSignal.timeout(60000)
-    });
-    if (!response.ok) throw new Error(`Scan job could not start (${response.status}).`);
-  }
-
-  return { store, blob: client, sendMail, startScan, now: () => Date.now() };
+  return { store, otpStore, blob: client, sendMail: createMailer(env), now: () => Date.now() };
 }
 
-module.exports = { createServices };
+module.exports = { createServices, createOtpStore, createMailer };

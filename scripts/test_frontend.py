@@ -31,7 +31,7 @@ def main():
             body = {"email": "admin@example.com", "adminDepartments": [d["id"] for d in departments],
                     "staffDepartments": ["sheriff"], "superAdmin": True}
         elif path == "catalog":
-            body = {"departments": departments, "maxScanBytes": 2 * 1024**3 - 1}
+            body = {"departments": departments, "maxScanBytes": 49 * 1000**3}
         elif path == "admin/config":
             body = {"departments": [{"department": d["id"], "programs": d["programs"], "admins": []}
                                     for d in departments]}
@@ -49,10 +49,10 @@ def main():
             status = 201
         elif path == "upload/complete":
             assert request.post_data_json["blockCount"] == 3
-            body = {"state": "queued"}
+            body = {"state": "awaiting_defender"}
             status = 202
         elif path.startswith("status?"):
-            body = {"state": "clean", "message": "Both scans passed."}
+            body = {"state": "clean", "message": "Defender found no threats."}
         elif path == "auth/logout":
             status = 204
         else:
@@ -68,6 +68,19 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="msedge", headless=True)
             page = browser.new_page()
+            page.add_init_script("""
+                window.activeBlocks = 0;
+                window.maxActiveBlocks = 0;
+                const originalFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    if (!String(args[0]).includes("/api/upload/block")) {
+                        return originalFetch(...args);
+                    }
+                    window.maxActiveBlocks = Math.max(window.maxActiveBlocks, ++window.activeBlocks);
+                    try { return await originalFetch(...args); }
+                    finally { window.activeBlocks--; }
+                };
+            """)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("**/api/**", api)
             page.goto(f"http://127.0.0.1:{server.server_port}")
@@ -91,8 +104,9 @@ def main():
             page.locator("#file").set_input_files({"name": "large-test.bin", "mimeType": "application/octet-stream",
                                                   "buffer": b"A" * (16 * 1024**2 + 41)})
             page.locator("#upload").click()
-            expect(page.locator("#status")).to_have_text("Both scans passed.", timeout=15000)
+            expect(page.locator("#status")).to_have_text("Defender found no threats.", timeout=60000)
             assert sorted(blocks) == [41, 8 * 1024**2, 8 * 1024**2]
+            assert page.evaluate("window.maxActiveBlocks") == 1
             assert uploads[0]["reference"] == "CASE-123"
             assert uploads[0]["details"] == "First line\nSecond line"
             page.locator("#logout").click()

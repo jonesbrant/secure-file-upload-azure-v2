@@ -9,7 +9,7 @@
 <body>
   <main class="card">
     <header><span class="eyebrow">SECURE DOCUMENT SERVICES</span><h1>Secure File Intake</h1>
-      <p class="sub">Submit documents to Sheriff, Public Health, or Corrections. Two malware checks protect every accepted file.</p></header>
+      <p class="sub">Submit documents to Sheriff, Public Health, or Corrections. Microsoft Defender for Storage scans committed files before retrieval is permitted.</p></header>
     <section id="login">
       <h2>Register or sign in</h2>
       <p>No password required. Your first verified login registers your email. A fresh one-time code is required at every login.</p>
@@ -33,7 +33,7 @@
         <label for="reference">Permit / ID / case number</label><input id="reference" maxlength="200">
         <label for="details">Additional details</label><textarea id="details" rows="4" maxlength="4000"></textarea>
         <label for="file">File</label><input type="file" id="file">
-        <p class="sub">8 MiB chunks with automatic retries. Maximum accepted file: 2 GiB minus 1 byte, so both scanners can inspect it. Empty, encrypted, or unscannable files are not released.</p>
+        <p class="sub">8 MiB chunks with automatic retries. Maximum accepted file: 49 GB (decimal), below Defender's scan limit. Empty, encrypted, or unscannable files are not released.</p>
         <button id="upload" disabled>Upload &amp; scan</button>
         <div id="progressWrap" class="hidden"><div class="bar"><div id="bar"></div></div>
           <div class="row"><span id="pct">0%</span><span id="rate"></span></div></div>
@@ -62,7 +62,7 @@
       </section>
     </section>
     <div id="status" class="status hidden" role="status" aria-live="polite"></div>
-    <footer>Encrypted transport &bull; Private storage &bull; ClamAV intake gate &bull; Microsoft Defender at-rest gate</footer>
+    <footer>Encrypted transport &bull; Private storage &bull; Microsoft Defender scan gate</footer>
   </main>
   <script src="config.js"></script><script src="app.js"></script>
 </body>

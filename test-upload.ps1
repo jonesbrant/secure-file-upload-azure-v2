@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $file = Get-Item -LiteralPath $Path
-if ($file.Length -lt 1 -or $file.Length -ge 2GB) { throw "Choose a non-empty file smaller than 2 GiB." }
+if ($file.Length -lt 1 -or $file.Length -gt 49000000000) { throw "Choose a non-empty file no larger than 49 GB (decimal)." }
 $Api = $Api.TrimEnd("/")
 Invoke-RestMethod "$Api/api/auth/request" -Method Post -ContentType "application/json" `
   -Body (@{ email = $Email } | ConvertTo-Json) | Out-Null

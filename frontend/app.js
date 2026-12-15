@@ -122,7 +122,7 @@ $("programForm").addEventListener("submit", guarded(async () => {
   });
   catalog = await request("/api/catalog");
   await loadAdmin(); $("adminDepartment").value = department; updateAdminPrograms(); updatePrograms();
-  say("Program saved. Its recipients can retrieve submissions after both malware scans pass.", "ok");
+  say("Program saved. Its recipients can retrieve submissions after Defender confirms clean.", "ok");
 }));
 $("delegateForm").addEventListener("submit", guarded(async () => {
   const department = $("adminDepartment").value;
@@ -151,12 +151,12 @@ async function poll(id) {
     say(state.message, state.state === "clean" ? "ok" : terminal.includes(state.state) ? "bad" : "");
     if (terminal.includes(state.state)) return;
   }
-  say("Scanning is still pending. Staff retrieval remains blocked until both scanners confirm clean.");
+  say("Scanning is still pending. Staff retrieval remains blocked until Defender confirms clean.");
 }
 $("upload").addEventListener("click", guarded(async () => {
   const file = $("file").files[0];
   if (!file || busy) return;
-  if (file.size < 1 || file.size > catalog.maxScanBytes) throw new Error("Choose a nonempty file smaller than 2 GiB.");
+  if (file.size < 1 || file.size > catalog.maxScanBytes) throw new Error("Choose a nonempty file no larger than 49 GB (decimal).");
   busy = true; refreshButton(); show("progressWrap", true); $("bar").style.width = "0%";
   try {
     const { uploadId } = await request("/api/upload/init", "POST", {
@@ -176,10 +176,11 @@ $("upload").addEventListener("click", guarded(async () => {
         $("rate").textContent = `${bytes(uploaded / Math.max(1, (Date.now() - started) / 1000))}/s`;
       }
     };
-    say("Uploading into private intake quarantine...");
-    await Promise.all(Array.from({ length: Math.min(4, total) }, worker));
+    say("Uploading into private departmental storage. Retrieval is blocked...");
+    // The server serializes staging with commit/deletion using a per-upload lease.
+    await worker();
     await request("/api/upload/complete", "POST", { uploadId, blockCount: total });
-    say("ClamAV intake scan queued. Microsoft Defender will scan the department copy next.");
+    say("Waiting for Microsoft Defender for Storage. Retrieval remains blocked.");
     await poll(uploadId);
   } finally { busy = false; refreshButton(); }
 }));

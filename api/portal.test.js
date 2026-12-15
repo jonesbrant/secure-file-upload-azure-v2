@@ -3,11 +3,18 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { Readable } = require("node:stream");
-const { createApp, createPortal, blockId, BLOCK_SIZE } = require("./portal");
+const { createApp, createPortal, blockId, BLOCK_SIZE, MAX_SCAN_BYTES } = require("./portal");
 
 async function fixture(t) {
   let clock = Date.now();
-  const documents = new Map(), files = new Map(), messages = [], starts = [], locks = new Set();
+  const documents = new Map(), challenges = new Map(), files = new Map(), messages = [], locks = new Set();
+  const otpStore = {
+    async read(address) { return structuredClone(challenges.get(address) || null); },
+    async write(address, challenge) { challenges.set(address, structuredClone(challenge)); },
+    async purge(before) {
+      for (const [key, value] of challenges) if (value.expires < before) challenges.delete(key);
+    }
+  };
   const store = {
     async read(c, n) { return structuredClone(documents.get(`${c}/${n}`) || null); },
     async write(c, n, v) { documents.set(`${c}/${n}`, structuredClone(v)); },
@@ -40,7 +47,8 @@ async function fixture(t) {
       let file = files.get(`${c}/${n}`);
       if (!file) { file = { blocks: new Map() }; files.set(`${c}/${n}`, file); }
       file.data = Buffer.concat(ids.map(id => file.blocks.get(id)));
-      file.etag = '"etag-1"';
+      file.etag = ids.length ? '"etag-1"' : '"empty-etag"';
+      return { etag: file.etag };
     },
     async getProperties() {
       const file = files.get(`${c}/${n}`);
@@ -49,8 +57,7 @@ async function fixture(t) {
     },
     async download() { return { readableStreamBody: Readable.from(files.get(`${c}/${n}`).data) }; }
   });
-  const services = { store, blob, sendMail: async (...args) => messages.push(args),
-    startScan: async id => starts.push(id), now: () => clock };
+  const services = { store, otpStore, blob, sendMail: async (...args) => messages.push(args), now: () => clock };
   const env = { INTERNAL_ADMIN_EMAILS: "admin@example.com", ALLOWED_ORIGIN: "https://portal.example.com",
     STORAGE_ACCOUNT_NAME: "example", DEFENDER_EVENT_KEY: "test-event-key-not-a-real-secret",
     DEFENDER_TOPIC_ID: "/test-topic" };
@@ -103,12 +110,8 @@ async function fixture(t) {
   }
   async function promote(id) {
     const record = await store.read("status", `${id}.json`);
-    const file = files.get(`quarantine/${record.blobName}`);
-    files.set(`sheriff/${record.blobName}`, file);
-    files.delete(`quarantine/${record.blobName}`);
-    record.state = "awaiting_defender";
-    record.clamavResult = "No threats found";
-    await store.write("status", `${id}.json`, record);
+    assert.equal(record.state, "awaiting_defender");
+    assert.equal(record.contentEtag, '"etag-1"');
     return record;
   }
   async function defender(record, result = "No threats found", etag = "etag-1", secret = env.DEFENDER_EVENT_KEY) {
@@ -118,7 +121,7 @@ async function fixture(t) {
         eTag: etag, scanResultType: result, scanFinishedTimeUtc: new Date(clock).toISOString() }
     }], null, { "x-defender-key": secret });
   }
-  return { call, login, setup, upload, promote, defender, store, files, messages, starts, services, env,
+  return { call, login, setup, upload, promote, defender, store, challenges, files, messages, services, env,
     advance: ms => { clock += ms; } };
 }
 
@@ -126,7 +129,7 @@ test("anonymous and cross-origin callers cannot reach protected APIs", async t =
   const f = await fixture(t);
   assert.equal((await f.call("/api/catalog")).status, 401);
   assert.equal((await f.call("/api/health", "GET", undefined, null, { Origin: "https://evil.example" })).status, 403);
-  assert.equal((await f.call("/api/health")).value.version, "2.0.0");
+  assert.equal((await f.call("/api/health")).value.version, "3.0.0");
 });
 test("compressed JSON is rejected before decompression", async t => {
   const f = await fixture(t);
@@ -170,7 +173,7 @@ test("catalog hides recipients and department admins cannot manage other departm
 });
 test("metadata, ownership, upload size, and block count are validated", async t => {
   const f = await fixture(t), { user, program } = await f.setup();
-  const bad = { department: "sheriff", programId: program.id, size: 2 ** 31, fileName: "large.zip" };
+  const bad = { department: "sheriff", programId: program.id, size: MAX_SCAN_BYTES + 1, fileName: "large.zip" };
   assert.equal((await f.call("/api/upload/init", "POST", bad, user)).status, 400);
   assert.equal((await f.call("/api/upload/init", "POST", { ...bad, size: 1, reference: "a".repeat(201) }, user)).status, 400);
   const id = await f.upload(user, program);
@@ -180,14 +183,14 @@ test("metadata, ownership, upload size, and block count are validated", async t 
   const record = await f.store.read("status", `${id}.json`);
   assert.equal(record.fileName, "permit.txt");
   assert.equal(record.reference, "PERMIT-42");
-  assert.equal(f.starts.length, 1);
+  assert.equal(record.state, "awaiting_defender");
 });
 test("multi-block upload preserves all bytes and uses deterministic block IDs", async t => {
   const f = await fixture(t), { user, program } = await f.setup();
   const data = Buffer.alloc(BLOCK_SIZE + 7, 67);
   const id = await f.upload(user, program, data);
   const record = await f.store.read("status", `${id}.json`);
-  assert.deepEqual(f.files.get(`quarantine/${record.blobName}`).data, data);
+  assert.deepEqual(f.files.get(`sheriff/${record.blobName}`).data, data);
   assert.equal(blockId(1), Buffer.from("block-00000001").toString("base64"));
 });
 test("Defender authentication, ETag gate, notification and delete-on-retrieval", async t => {
@@ -244,23 +247,59 @@ test("retention is snapshotted and expiry blocks access and purges all payloads"
   assert.equal(saved.state, "expired"); assert.equal(saved.owner, undefined);
   assert.ok(!f.files.has(`sheriff/${record.blobName}`));
 });
-test("abandoned uploads and worker-expired records are fully purged", async t => {
+test("abandoned uploads and expired records are fully purged", async t => {
   const f = await fixture(t), { user, program } = await f.setup();
   const init = await f.call("/api/upload/init", "POST", { department: "sheriff", programId: program.id,
     fileName: "unfinished.txt", size: 100 }, user);
   const record = await f.store.read("status", `${init.value.uploadId}.json`);
-  assert.ok(f.files.has(`quarantine/${record.blobName}`));
-  record.state = "expired"; // Worker may expire a file before the maintenance job reaches it.
+  assert.ok(f.files.has(`sheriff/${record.blobName}`));
+  record.state = "expired";
   await f.store.write("status", `${record.uploadId}.json`, record);
   const portal = createPortal(f.services, f.env);
   assert.equal((await portal.maintenance()).deleted, 1);
   const saved = await f.store.read("status", `${record.uploadId}.json`);
   assert.ok(saved.deletedUtc);
   assert.equal(saved.blobName, undefined);
-  assert.ok(!f.files.has(`quarantine/${record.blobName}`));
+  assert.ok(!f.files.has(`sheriff/${record.blobName}`));
   f.advance(31 * 86400000);
   await portal.maintenance();
   assert.equal(await f.store.read("status", `${record.uploadId}.json`), null);
+});
+test("OTP challenges use the dedicated store, omit plaintext codes, and expire exactly at the boundary", async t => {
+  const f = await fixture(t);
+  await f.call("/api/auth/request", "POST", { email: "  PERSON@example.com " });
+  const code = f.messages.at(-1)[2].match(/\b\d{8}\b/)[0];
+  const challenge = f.challenges.get("person@example.com");
+  assert.ok(challenge.digest && challenge.salt);
+  assert.ok(!JSON.stringify(challenge).includes(code));
+  assert.equal(await f.store.read("auth", "otp/person@example.com.json"), null);
+  f.advance(600000);
+  assert.equal((await f.call("/api/auth/verify", "POST", { email: "person@example.com", code })).status, 401);
+  f.advance(2 * 86400000);
+  await createPortal(f.services, f.env).maintenance();
+  assert.equal(f.challenges.size, 0);
+});
+test("a placeholder scan and wrong-topic scan cannot release a committed file", async t => {
+  const f = await fixture(t), { user, staff, program } = await f.setup();
+  const id = await f.upload(user, program);
+  const record = await f.promote(id);
+  await f.defender(record, "No threats found", "empty-etag");
+  assert.equal((await f.call(`/api/internal/download/${id}`, "GET", undefined, staff)).status, 409);
+  f.env.DEFENDER_TOPIC_ID = "/different-topic";
+  // The app captured the same environment object, so use an explicitly different event topic.
+  await f.call("/api/events/defender", "POST", [{
+    eventType: "Microsoft.Security.MalwareScanningResult", topic: "/wrong-topic",
+    data: { blobUri: `https://example.blob.core.windows.net/sheriff/${record.blobName}`,
+      eTag: "etag-1", scanResultType: "No threats found" }
+  }], null, { "x-defender-key": f.env.DEFENDER_EVENT_KEY });
+  assert.equal((await f.store.read("status", `${id}.json`)).state, "awaiting_defender");
+});
+test("only public frontend assets are served and private server source is not exposed", async t => {
+  const f = await fixture(t);
+  // The package step copies this directory; the source tree must not be a static root.
+  const result = await f.call("/services.js");
+  assert.equal(result.status, 404);
+  assert.ok(!String(result.value).includes("DefaultAzureCredential"));
 });
 test("departments without programs cannot receive submissions; prototype names are rejected", async t => {
   const f = await fixture(t), user = await f.login("public@example.com");

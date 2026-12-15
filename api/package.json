@@ -1,8 +1,8 @@
 {
   "name": "fileupload-api",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "Upload broker API: stages chunked uploads into quarantine storage over a private endpoint and launches an isolated ClamAV scan job per file.",
+  "description": "App Service file intake with Table Storage OTPs, private SMTP, and Defender for Storage.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -12,9 +12,11 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@azure/data-tables": "^13.3.0",
     "@azure/identity": "4.13.0",
     "@azure/storage-blob": "^12.26.0",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "nodemailer": "^7.0.11"
   },
   "overrides": {
     "uuid": "^11.1.1"

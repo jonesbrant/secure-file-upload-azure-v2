@@ -1,169 +1,127 @@
-# Secure File Intake on Azure
+# Secure file upload on Azure - App Service edition
 
-An email-verified public submission portal and role-protected internal workspace
-for **Sheriff, Public Health, and Corrections**. Each department configures programs,
-notification recipients, and retention. Files must pass **isolated ClamAV intake
-scanning and Microsoft Defender for Storage** before authorised retrieval.
+Private departmental file intake for **Sheriff, Public Health, and Corrections**.
+This is a separate clone of the original solution, refactored to use an
+**App Service plan and Windows App Service for all application compute**.
+It does not deploy or change the original demo.
 
-![Architecture diagram](docs/architecture-diagram.png)
+![App Service, private SMTP, Table OTP, and Defender architecture](docs/architecture.svg)
 
-Open [the self-contained architecture HTML](docs/architecture.html) for security
-details. See [the explainer transcript](docs/explainer-transcript.md) and
-[DEPLOY.md](DEPLOY.md) to deploy into **your own Azure environment**.
-The [customer PowerPoint deck](docs/customer-architecture.pptx) includes editable
-workflow slides, the full architecture diagram, and presenter notes.
-No WAF or Application Gateway is created.
+## What changed
 
-## Workflow
+| Area | This edition |
+|---|---|
+| Website and API | Same-origin Node.js application on one Windows App Service, Basic B1 plan, Always On |
+| Authentication | Application-generated eight-digit OTP; email/challenge correlation in Azure Table Storage |
+| Delivery | Customer's **private SMTP relay** with validated TLS; optional SMTP authentication |
+| Scanning | **Defender for Storage only**, on committed departmental blobs |
+| Cleanup | Hourly scheduled **WebJob on the same App Service plan**; alternatives below |
+| Removed services | ACS, ClamAV, Container Apps, container jobs, registry, custom images, and Static Web Apps |
 
-1. Public users verify an email one-time code at every login. The first successful
-   verification registers their email; there is no public password.
-2. They select a department/program, enter a permit/ID/case reference and notes,
-   and upload in independently retried 8 MiB chunks.
-3. A scale-to-zero Container Apps broker streams into private quarantine over a
-   private endpoint. A separate ClamAV job inspects the complete staged file.
-4. A clean intake result is copied into the selected department container under
-   a program folder. Defender scans this copy at rest on upload. Authenticated
-   Event Grid results must match its exact ETag before retrieval is enabled.
-5. Assigned recipients receive a link-only notification. Staff authenticate and
-   retrieve only their authorised programs' files. The stored payload is deleted
-   after a completed server response, or by retention cleanup.
+No WAF or Application Gateway. No Docker or customer-managed compute containers.
+**Blob containers still exist**: they are storage folders/security scopes, not
+compute containers. Blob/Table Storage, private endpoints/DNS, a VNet, Event Grid,
+and Defender remain supporting services; "App Service only" applies to compute.
 
-The internal portal allows bootstrap/delegated department administrators to
-maintain programs, recipients, and retention (1-365 days). Administrators see
-their department; program recipients see only their programs. The initial
-catalog is empty until an administrator configures it.
+## File and sign-in flows
 
-## Security and limits
+1. The application generates an eight-digit code with Node's cryptographic RNG.
+   The normalized email, salted SHA-256 digest, expiry, attempt count, and used
+   status are correlated in the private `OtpChallenges` table. Plaintext codes
+   exist only in process memory and the outbound email, not in the database.
+2. The SMTP relay must accept external recipients, support STARTTLS (normally
+   port 587) or implicit TLS (465), and have an approved private network/DNS path
+   from the App Service integration subnet. Azure does not provision this relay.
+3. Codes expire in ten minutes, are single-use, and allow five verification
+   attempts. Resends are throttled by address and client IP. Blob leases
+   serialize concurrent code operations across App Service workers.
+4. Signed-in users choose a department and configured program, then upload
+   **8 MiB blocks sequentially through the API**. Whole files are not buffered on the server.
+   The application ceiling is **49 GB decimal**, below Defender's documented
+   50 GB scan limit. The limit is intentional and not a scan guarantee.
+5. Upload blocks and the final committed blob live in the selected private
+   departmental container. No direct Blob URL or SAS is issued to users.
+   Committing the blob triggers Defender; the API records its immutable ETag
+   and keeps retrieval blocked as `awaiting_defender`.
+6. Event Grid delivers scan results to an authenticated HTTPS webhook. The app
+   checks the topic, storage account/path, upload record, committed ETag, and
+   current ETag. Only **No threats found** permits authorized retrieval.
+   Malicious files are deleted; errors, exclusions, cap exhaustion, missing
+   events, and unscannable files never count as clean.
+7. Authorized staff stream the clean file through the app. A completed
+   server-side download deletes the payload. An interrupted download retains
+   it for retry. Access expires at the program's snapshotted deadline; the hourly
+   WebJob handles physical cleanup, retries notifications, and removes stale
+   OTP/session/rate state.
 
-| Control | Behaviour |
-| --- | --- |
-| Public and staff authentication | Eight-digit, single-use, hashed OTP; ten-minute expiry; five attempts; resend throttling; eight-hour in-memory session |
-| Authorisation | Server-side ownership and department/program checks on every protected action |
-| Storage | LRS, TLS, public networking disabled, shared-key auth disabled, managed identity, private endpoint |
-| Intake gate | Separate ClamAV container execution per file; no inbound scanner ingress; Azure outbound access remains necessary |
-| At-rest gate | Defender on-upload scan; authenticated Event Grid callback; matching ETag; errors/missing results remain blocked |
-| Large uploads | 8 MiB chunks, four concurrent browser workers; **maximum accepted file: 2 GiB minus 1 byte** |
-| Retention | API access ends at exact expiry; hourly job physically purges expired payloads |
-| Retrieval | Streaming download; completed server response deletes payload; interrupted response preserves retry |
-| Notifications | No attachments, filenames, references, or free-text case details in email |
-| Credentials | Azure calls use managed identity; webhook secret resides in Container Apps secrets; no credentials in source |
+The private Blob containers are `sheriff`, `public-health`, `corrections`,
+`status`, `auth`, and `config`. OTP challenges are **not** in `auth` blobs:
+that container holds sessions, user registrations, rate counters, and lease locks.
+The table row key hashes the email; the email column is still personal data.
+Restrict Table data access and include it in privacy/retention decisions.
 
-ClamAV scans after quarantine staging, **not packet-by-packet in transit**.
-Defender's second scan is on-upload at-rest scanning, **not continuous rescanning**.
-Encrypted/over-limit/unscannable files are never released. Malware scanning is
-not a guarantee of safety, source-code vulnerability analysis, or content
-classification. Server response completion cannot prove a file was durably
-saved locally. Soft delete/versioning must remain disabled for immediate
-physical deletion semantics.
+## Deploy and operate
 
-The demo shares one managed identity across workloads. Department isolation is
-enforced by application authorisation, not separate storage accounts/identities.
-For regulated production use, review identity separation, enterprise staff MFA,
-records policies, operational monitoring and the required file-size envelope.
+See **[DEPLOY.md](DEPLOY.md)** for prerequisites, private SMTP and networking,
+customer-owned settings, packaging, templates, portal checks, and acceptance.
+The repository includes **no credentials or real administrator/SMTP addresses**.
 
-## Cost control
+The baseline is B1 Windows with Always On, not Free/Shared: reliable scheduled
+WebJobs and VNet integration require the supported paid plan. App Service is
+billed while provisioned and does not scale to zero. A WebJob shares that
+capacity rather than adding a second compute service. Size/load-test before
+production, especially concurrent large transfers. Defender scan volume,
+storage, private endpoints, transactions, network traffic, and logs add costs.
 
-SWA Free, a consumption broker with zero minimum replicas, per-upload scanning
-jobs, hourly short cleanup jobs, LRS storage, an existing Basic registry and
-private endpoint keep fixed costs low. Private JSON blobs hold configuration,
-registrations and status, so there is no database server.
+### Non-container cleanup choices
 
-**Defender scanning is a new paid requirement and can dominate the monthly bill.**
-Only department copies are scanned; quarantine and internal metadata paths are
-excluded to avoid duplicate scan charges. The configurable monthly scan cap
-defaults to 2,500 GB. Cap exhaustion **blocks release**; it never bypasses scanning.
-The earlier estimate for the ClamAV-only demo does not apply to this version.
-Email, logs, storage transactions, data processing/transfer and compute remain
-usage-based. Validate pricing for the customer's region and agreement.
+| Option | Fit and trade-off |
+|---|---|
+| **Scheduled WebJob (included)** | Best match: same App Service plan, hourly UTC CRON, existing cleanup code and identity; Always On required |
+| Continuous WebJob with a timer | Same plan; use distributed locks, handle restarts and missed runs; unnecessary for hourly cleanup |
+| Timer-triggered Azure Function, code deployment | Good independent scheduler/retries, but adds a compute service and may require a paid VNet-capable hosting option; outside this baseline |
+| Blob lifecycle management | Low-code payload housekeeping for simple age rules; asynchronous and cannot replace per-program expiry, download deletion, state/OTP cleanup, or mail retries |
 
-**ACS Email lifecycle:** Microsoft lists retirement on **September 30, 2028**.
-It is a replaceable integration in `api\services.js`; confirm onboarding and
-quota availability, and plan migration before that date. See
-[Microsoft's lifecycle notice](https://learn.microsoft.com/en-us/azure/communication-services/acs-retirement-and-breaking-changes-guide).
+Do not use a timer inside the HTTP process as the only cleanup mechanism:
+recycling and multiple workers make it unreliable. See
+[cleanup design](docs/cleanup.md) for operational details.
 
-## Code and validation
-
-| Path | Purpose |
-| --- | --- |
-| `frontend\` | Public/internal UI, OTP login, program management, chunked upload, streaming retrieval |
-| `api\portal.js` | Authentication, authorisation, intake, Defender gate, notification and deletion |
-| `api\services.js` | Managed-identity Azure adapters and distributed blob-lease locks |
-| `api\maintenance.js` | Retention cleanup, notification retry and expired-auth cleanup |
-| `scanner\` | ClamAV worker, freshly updated signatures at image build |
-| `scripts\upgrade.ps1` | Repeatable upgrade and deployment; generates secrets in the target environment |
-| `scripts\build_media.py` | Official-icon architecture, Azure neural-narrated video, captions and PowerPoint |
-| `test-upload.ps1` | Interactive email-OTP CLI smoke test |
+## Test
 
 ```powershell
-Push-Location api
+Set-Location api
 npm ci
 npm test
-Pop-Location
-python -m unittest discover -s scanner -p test_scan.py
+Set-Location ..
+python .\scripts\test_frontend.py  # optional: installed Playwright + Edge required
+az bicep build --file .\infra\main.bicep
+az bicep build --file .\infra\integrations.bicep
+.\scripts\package.ps1
 ```
 
-Tests cover OTP replay/expiry/attempt limits, cross-origin and cross-user denial,
-department/program roles, exact block validation, multi-block integrity,
-Defender event authentication and ETag checks, fail-closed scan errors,
-delete-on-retrieval, and retention. Scanner tests use Azure SDK doubles.
-`python .\scripts\test_frontend.py` adds an Edge browser smoke test with API
-doubles (requires Playwright). `api\live-smoke.js` is an administrative VNet-only
-integration check: it creates and removes a short-lived private test session,
-uses real ClamAV/Defender and retrieval, and cleans its test programs/payloads.
-It does **not** validate email inbox receipt or OTP and adds no application
-authentication bypass endpoint.
+Tests use in-memory storage and SMTP doubles; the browser smoke test uses HTTP
+API doubles. They do **not** prove private SMTP delivery, Azure Table
+connectivity, or live Defender scanning. Complete the deployment acceptance
+checklist before using customer data. No Azure deployment is performed simply
+by cloning or testing this repository.
 
-`npm audit` currently flags the compressed-body body-parser advisory through
-Express. JSON decompression is disabled and a regression test verifies rejection;
-the report is **not** represented as clean. Reassess upstream patches regularly.
+## Boundaries
 
-Build the customer media on Windows with Azure Speech neural narration:
-
-```powershell
-# Requires Edge, an Azure AI/Speech resource with a custom subdomain,
-# and an Azure CLI login authorised for Speech synthesis.
-python -m pip install Pillow playwright imageio-ffmpeg python-pptx
-python .\scripts\build_media.py --output "$HOME\Downloads" `
-  --speech-resource-group "<your-speech-resource-group>" `
-  --speech-resource "<your-speech-resource>" `
-  --voice en-US-AvaMultilingualNeural --rate 18
-```
-
-The build uses Entra authentication (no saved Speech keys), synthesizes all eight
-chapters with Ava's neural voice at +18% speaking rate, regenerates captions,
-and decodes the complete MP4 to validate it. Azure Speech synthesis is metered;
-only the customer-safe architecture narration is sent, not uploaded documents.
-The output also includes an editable 11-slide PowerPoint with official icons,
-the complete architecture diagram, and presenter notes. Speech is a media-build
-dependency, not a new service in the deployed upload application's runtime.
-
-Azure service icon SVGs are from
-[Microsoft's official architecture icon collection](https://learn.microsoft.com/en-us/azure/architecture/icons/),
-used as service illustrations without modification. HTML embeds them for
-offline sharing. The customer MP4 is delivered separately rather than storing
-large media in Git history. Generated customer decks are delivered with the MP4.
-
-## API
-
-All routes except health, OTP request/verify and the separately authenticated
-Defender webhook require the opaque bearer session.
-
-| Route | Purpose |
-| --- | --- |
-| `POST /api/auth/request`, `POST /api/auth/verify` | Email OTP sign-in/registration |
-| `POST /api/auth/logout`, `GET /api/me` | Session and permissions |
-| `GET /api/catalog` | Public department/program catalog; no recipient list exposed |
-| `GET /api/admin/config` | Authorised departmental configuration |
-| `PUT /api/admin/departments/:department` | Bootstrap admin delegates department admins |
-| `PUT /api/admin/programs` | Department admin creates/updates programs |
-| `POST /api/upload/init`, `PUT /api/upload/block`, `POST /api/upload/complete` | Chunked intake |
-| `GET /api/status?id=...` | Owner-visible submission state |
-| `GET /api/internal/submissions`, `GET /api/internal/download/:id` | Authorised staff retrieval |
-| `POST /api/events/defender` | Authenticated Event Grid scan-result callback |
-
-Normal states: `uploading` -> `queued` -> `scanning` -> `awaiting_defender` ->
-`clean` -> `retrieved` / `expired`. `infected`, `error`, `defender_error` and
-`oversize` remain non-downloadable. Payload deletion removes case details and
-owner/filename fields; a minimal audit stub remains for 30 days. Registrations
-and program configuration persist separately from uploaded payloads.
+- Email OTP is implemented authentication, not Entra MFA. Application roles
+  enforce department/program access; the app's managed identity has account-level
+  Blob access. Stronger departmental separation requires a different identity design.
+- Files are stored **before** asynchronous scanning, but cannot be downloaded
+  through the app before a clean result. There is no separate intake scanner.
+  Malware scanning is not a vulnerability assessment or a safety guarantee.
+- Program retention is 1-365 whole days, **not fixed end-of-workday purge**.
+  API denial is immediate at expiry; deletion may lag an hour or more if a job
+  fails. Minimal submission audit stubs last 30 days; account/configuration records
+  persist. A completed server response cannot prove a recipient saved the file.
+- Payload versioning and soft delete are disabled for deletion semantics only
+  with records approval. Do not apply these choices to an existing account with
+  conflicting legal retention, recovery, or backup requirements.
+- The site and authenticated webhook are public HTTPS endpoints; storage and
+  SMTP use private paths. VNet integration provides outbound connectivity,
+  **not private website ingress**. No WAF or gateway has been added.
+- Keep current Defender support, scan limits, SDK advisories, Node runtime,
+  TLS trust, relay quotas, and delivered-mail testing under operational review.

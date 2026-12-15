@@ -1,299 +1,239 @@
-# Deploying to your own Azure environment
+# Deploy to your own Azure environment
 
-This guide creates the solution in **your** subscription. Do not copy another
-deployment's resource names, administrator emails, keys, or tokens. Azure calls
-use managed identity. The upgrade script generates its Event Grid authentication
-secret and stores it in Container Apps secrets; it obtains and clears the SWA
-deployment token in memory. Neither belongs in Git.
+This edition uses a Windows App Service with a built-in Node.js runtime and a
+scheduled WebJob. It needs no registry, image build, Docker, ClamAV, ACS, Static
+Web Apps, Container Apps, WAF, or Application Gateway. Existing deployments are
+not upgraded in place: use a **new dedicated resource group and storage account**.
+No Azure deployment was performed as part of this repository refactor.
 
-Commands are PowerShell (`az` CLI). Run them in order in one session so the
-variables carry over.
+## 1. Prerequisites and decisions
 
-## 0. Prerequisites
+| Obtain from | Required decision |
+|---|---|
+| Cloud team | Subscription, approved region, naming/tags/budget, allowed Windows B1 or larger plan, resource-creation permissions |
+| Identity/security | Owner or Contributor plus an approved role-assignment role; approval for system-assigned identity's Blob account and OTP table data roles |
+| Network team | Non-overlapping VNet CIDR and dedicated integration/PE subnets; routes, private DNS, NSGs, and required Azure egress |
+| Messaging | Private relay FQDN/port, TLS certificate chain, approved sender, authentication or subnet allowlisting, external-recipient relay permission, quotas |
+| Hybrid networking | Existing VPN/ExpressRoute/peering and return routes if the relay is on premises or in another network; DNS forwarding if needed |
+| Records/business | Program owners, recipients, 1-365 day retention/deletion approval, recovery conflict resolution, bootstrap administrator |
+| Release team | Azure CLI with Bicep, Node.js 22, PowerShell 7.4+, approved source version and secure deployment workstation |
 
-| Need | Notes |
-| --- | --- |
-| Azure subscription | You need **Owner**, or **Contributor + User Access Administrator**, to create role assignments |
-| [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) 2.60+ | `az login` |
-| Container Apps extension | `az extension add --name containerapp --upgrade` |
-| [Node.js 22+](https://nodejs.org), PowerShell 7.4+ | The upgrade script uses `npx` for the SWA CLI |
+The template's examples are `10.40.0.0/16`, `snet-appservice`
+`10.40.0.0/26` delegated to `Microsoft.Web/serverFarms`, and `snet-pe`
+`10.40.1.0/27`. Replace them with approved ranges. The `/26` reserves scaling
+headroom. The template creates a new VNet; **it does not establish routes,
+peering, a VPN, or DNS forwarding to your private SMTP relay**. Configure those
+with your network team before sending OTPs. Do not substitute an internet relay.
 
-No local Docker is required; images are built in Azure Container Registry.
+App Service's integration subnet is the source network for private relay
+traffic, not the public web-app outbound IP list. For a relay restricted by
+source network, approve the integration subnet and its routing. Use port **587**
+with STARTTLS or **465** with implicit TLS. Port 25 is subject to Azure and
+subscription restrictions and is not the recommended baseline.
+Never disable certificate validation to use a private CA; deploy its approved
+CA chain and configure `NODE_EXTRA_CA_CERTS` for both the app and WebJob as needed.
+Ensure the certificate matches the relay hostname.
 
-## 1. Set variables
+Windows App Service is available in West US subject to subscription, SKU,
+policy, and capacity checks. This design does not depend on SWA's region list.
+Private DNS resources have Global location; do not infer strict regional
+residency from the resource group's location.
+
+## 2. Sign in and register providers
 
 ```powershell
 az login
-az account set --subscription "<your-subscription-id-or-name>"
-
-$suffix   = -join ((97..122) + (48..57) | Get-Random -Count 6 | % {[char]$_})   # keeps global names unique
-$rg       = "rg-fileupload"          # any name you like
-$location = "eastus2"                # any region that supports Container Apps + Static Web Apps
-$storage  = "stfileup$suffix"        # 3-24 chars, lowercase/digits
-$acr      = "acrfileup$suffix"
-$swaName  = "swa-fileupload-$suffix"
-$identity = "id-fileupload"
-$vnet     = "vnet-fileupload"
-$env      = "cae-fileupload"
-$law      = "law-fileupload"
-
-az provider register -n Microsoft.App --wait
-az provider register -n Microsoft.OperationalInsights --wait
-az provider register -n Microsoft.ContainerRegistry --wait
-az provider register -n Microsoft.Network --wait
-az provider register -n Microsoft.Storage --wait
-az provider register -n Microsoft.Security --wait
-```
-
-## 2. Resource group and managed identity
-
-```powershell
-az group create -n $rg -l $location
-az identity create -g $rg -n $identity
-$idId        = az identity show -g $rg -n $identity --query id -o tsv
-$idClientId  = az identity show -g $rg -n $identity --query clientId -o tsv
-$idPrincipal = az identity show -g $rg -n $identity --query principalId -o tsv
-```
-
-## 3. Storage (private, no shared keys)
-
-```powershell
-az storage account create -g $rg -n $storage -l $location `
-  --sku Standard_LRS --kind StorageV2 --access-tier Hot `
-  --allow-shared-key-access false --allow-blob-public-access false `
-  --min-tls-version TLS1_2 --public-network-access Disabled
-
-$storageId = az storage account show -g $rg -n $storage --query id -o tsv
-
-# Containers are created with Azure AD auth because shared keys are disabled.
-# Public network access is off, so create them through ARM instead:
-foreach ($c in "quarantine","sheriff","public-health","corrections","infected","status") {
-  az storage container-rm create --storage-account $storage -g $rg --name $c --public-access off | Out-Null
+$subscription = '<your-subscription-id>'
+az account set --subscription $subscription
+foreach ($provider in 'Microsoft.Web','Microsoft.Storage','Microsoft.Network',
+                       'Microsoft.EventGrid','Microsoft.Security') {
+  az provider register --namespace $provider --wait
 }
-
-# Legacy lifecycle rules are disabled: the API/hourly job enforces program retention.
-# Do not delete status blobs independently of payloads; retention can be 365 days.
-az storage account management-policy create -g $rg --account-name $storage --policy "@lifecycle-policy.json"
-
-az role assignment create --assignee-object-id $idPrincipal --assignee-principal-type ServicePrincipal `
-  --role "Storage Blob Data Contributor" --scope $storageId
 ```
 
-## 4. Network: VNet, private endpoint, private DNS
+Do not copy the original demo's subscription, names, email addresses, or keys.
+Use a unique lowercase alphanumeric prefix of 3-16 characters.
+
+## 3. Provision, package, and publish
 
 ```powershell
-az network vnet create -g $rg -n $vnet -l $location --address-prefixes 10.20.0.0/16
-az network vnet subnet create -g $rg --vnet-name $vnet -n snet-aca `
-  --address-prefixes 10.20.0.0/23 --delegations Microsoft.App/environments
-az network vnet subnet create -g $rg --vnet-name $vnet -n snet-pe `
-  --address-prefixes 10.20.2.0/27
-
-az network private-endpoint create -g $rg -n pe-blob -l $location `
-  --vnet-name $vnet --subnet snet-pe `
-  --private-connection-resource-id $storageId --group-id blob --connection-name pe-blob-conn
-
-az network private-dns zone create -g $rg -n privatelink.blob.core.windows.net
-az network private-dns link vnet create -g $rg -n link-blob `
-  --zone-name privatelink.blob.core.windows.net --virtual-network $vnet --registration-enabled false
-az network private-endpoint dns-zone-group create -g $rg --endpoint-name pe-blob -n default `
-  --private-dns-zone privatelink.blob.core.windows.net --zone-name blob
+# Only for an authenticated relay. Omit these two parameters for an approved
+# subnet-allowlisted relay; TLS remains mandatory in either case.
+$smtpPassword = Read-Host 'SMTP password' -AsSecureString
+.\scripts\deploy.ps1 `
+  -Subscription $subscription `
+  -ResourceGroup 'RG_SecureUploadV2' `
+  -NamePrefix '<unique-lowercase-prefix>' `
+  -Location 'westus' `
+  -SmtpHost '<private-relay-fqdn>' `
+  -SmtpPort 587 `
+  -SmtpFrom '<approved-sender-address>' `
+  -SmtpUser '<relay-username>' `
+  -SmtpPassword $smtpPassword `
+  -AdminEmails '<bootstrap-administrator-email>' `
+  -VnetCidr '<approved-vnet-cidr>' `
+  -AppSubnetCidr '<approved-integration-subnet-cidr>' `
+  -PrivateEndpointSubnetCidr '<approved-private-endpoint-subnet-cidr>'
 ```
 
-## 5. Container Registry and images
+The script:
+
+1. Creates the resource group, B1 Windows plan, App Service with system identity,
+   VNet integration/Always On/HTTPS, storage, six private Blob containers,
+   `OtpChallenges` table, Blob and Table private endpoints and private DNS,
+   Event Grid custom topic, and scoped data-role assignments using `infra/main.bicep`.
+2. Generates a random 256-bit webhook secret and configures it as an encrypted
+   App Service setting. SMTP credentials are optional secure template parameters.
+   Secret values go through a temporary local parameter file, deleted in
+   `finally`; run on a trusted encrypted workstation with controlled temp access.
+   Do not capture deployment traces or commit parameter files. Organizations
+   requiring a dedicated secret store can use approved Key Vault references.
+3. Creates `artifacts/app.zip` with production Node dependencies, static UI in
+   `public`, API, `web.config`, and `App_Data/jobs/triggered/cleanup`.
+4. Publishes with Azure CLI's Microsoft Entra deployment authorization. FTP
+   and SCM **basic** publishing credentials remain disabled.
+5. Waits for version `3.0.0` at `/api/health`.
+6. Uses **a separate template**, `infra/integrations.bicep`, to validate the
+   authenticated webhook and enable Defender for Storage account-level on-upload
+   scanning. This avoids creating a webhook against an unpublished application
+   and avoids redeploying/restarting the site during subscription validation.
+
+Health does not verify storage or SMTP. If the script stops, inspect the error;
+never disable a scan gate to complete a deployment. Role propagation may take
+several minutes. The script creates resources that cost money; it does not
+automatically delete them on failure.
+
+**Provisioning again:** the script generates a new webhook secret each run and
+updates the matching subscription during phase 2. This can temporarily interrupt
+event delivery. For an application-only update, use `package.ps1` and
+`az webapp deploy` instead of re-running infrastructure. Coordinate secret
+rotation and verify retried event delivery. Existing OTP/session records are not
+an automatic migration path from the previous architecture.
+
+## 4. Portal configuration and verification
+
+### App Service
+
+- Open the new app > Configuration / Environment variables. Verify the settings
+  below. Protect secret values; do not take screenshots containing them.
+- General settings: built-in Node 22, 64-bit, **Always On**, HTTPS-only,
+  TLS 1.2+, and a healthy `/api/health`.
+- Networking > VNet integration: `snet-appservice`; route outbound traffic through
+  the VNet. Private DNS resolves **both** `*.blob.core.windows.net` and
+  `*.table.core.windows.net` to the respective private endpoints.
+- VNet integration is outbound only. The public website and event webhook
+  remain accessible over HTTPS; the application authenticates users/events.
+- WebJobs > `cleanup`: triggered/scheduled, CRON **`0 0 * * * *`** (six fields,
+  hourly UTC). Inspect settings and run history. Do not configure this as the
+  five-field Container Apps CRON from the old solution.
+- Logs: application failures and HTTP logs use bounded App Service filesystem
+  logging as a starting point; route approved telemetry to central monitoring
+  for production. Do not log OTPs, bearer tokens, mail bodies, or file contents.
+
+| Setting | Meaning |
+|---|---|
+| `STORAGE_ACCOUNT_NAME` | Your storage account name, not a connection string |
+| `OTP_TABLE_NAME` | `OtpChallenges` |
+| `ALLOWED_ORIGIN`, `PORTAL_URL` | Exact same App Service HTTPS origin, without trailing slash |
+| `INTERNAL_ADMIN_EMAILS` | Comma-separated bootstrap administrators |
+| `SMTP_HOST`, `SMTP_PORT` | Private relay FQDN and 587/465 |
+| `SMTP_FROM` | Approved sender address |
+| `SMTP_USER`, `SMTP_PASSWORD` | Both set for authenticated SMTP, otherwise both empty |
+| `DEFENDER_TOPIC_ID` | Full Event Grid topic resource ID |
+| `DEFENDER_EVENT_KEY` | Generated shared secret, never a URL parameter |
+| `WEBSITE_NODE_DEFAULT_VERSION` | `~22` for this Windows Node/iisnode package |
+| `WEBSITE_RUN_FROM_PACKAGE` | `1`, immutable package content |
+
+The app and WebJob use the site's **system-assigned identity**: do not copy an
+old `AZURE_CLIENT_ID`. The backend still accepts that optional variable only
+for an explicitly chosen user-assigned-identity configuration.
+
+### Storage and IAM
+
+- Standard Hot LRS; public network disabled, public Blob access disabled,
+  shared keys disabled, secure transfer required.
+- Blob containers: `sheriff`, `public-health`, `corrections`, `status`, `auth`,
+  `config`; all private. OTP correlation is in the **Table** named `OtpChallenges`.
+- Site identity: **Storage Blob Data Contributor** on the account and
+  **Storage Table Data Contributor** on the OTP table. There is no registry,
+  job-operator, or ACS permission.
+- Private endpoints for Blob **and Table**, both Approved, correct A records
+  and VNet DNS links. A Blob-only endpoint does not enable Table access.
+- Records-approved soft delete, versioning, and backup decisions must match
+  the required payload-deletion semantics.
+- Inspect storage data only from an approved private-network administrator
+  workstation with its own data permissions. Portal management access alone
+  does not give a browser a private route.
+
+### Defender and Event Grid
+
+- Defender account override enabled; on-upload malware scanning enabled;
+  starting scan cap **2,500 GB/month**; sensitive-data discovery off.
+- Exclude only `auth/`, `config/`, `status/` from **Blob** scanning.
+  **Do not exclude the departmental containers.** Defender does not scan OTP
+  table entities. Do not carry over quarantine exclusions from the old design.
+- Blob result tags enabled for diagnosis; automatic malware soft deletion off.
+  The application owns malicious-result deletion.
+- Topic in the storage region; Event Grid Schema; expected publisher access.
+- Subscription: only `Microsoft.Security.MalwareScanningResult`, HTTPS
+  `https://<app-host>/api/events/defender`, static header `X-Defender-Key`,
+  **Is secret**, matching the app setting. Verify provisioning succeeds.
+- Defender creates/manages its own scanner access and resources. Preserve and
+  verify the documented service access; the application's private endpoint does
+  not itself establish Defender's managed-service access. Do not open storage
+  to all networks when diagnosing a pending scan.
+
+## 5. Acceptance before customer use
+
+1. Open the site; confirm the custom UI loads. Request and receive a real OTP
+   through the private relay. Check Table data securely for the correlated
+   normalized email, hashed challenge, ten-minute expiry, attempt/used fields.
+   A relay acceptance response is not proof of mailbox delivery.
+2. Verify wrong, expired, used, and throttled codes fail. Confirm logout and
+   eight-hour session expiry. OTP rows are purged after the expiry plus a
+   24-hour safety interval, on the next successful job; Azure Table Storage
+   has no automatic TTL configured here.
+3. As bootstrap admin, create programs/recipients for all departments. Sign in
+   with separate public, recipient, non-recipient, and cross-department test users.
+4. Upload a benign file larger than 8 MiB and representative large files.
+   Observe `awaiting_defender`; retrieval must remain blocked until a **genuine**
+   matching clean event. Check final-file integrity after retrieval.
+5. In an approved test, use EICAR; verify Defender marks malicious and the app
+   deletes the file. Verify missing/error/not-scanned results never release.
+   No separate ClamAV pass is expected.
+6. Verify notification inbox receipt, recipient-only retrieval, completed
+   download deletion, repeated retrieval denial, changed-ETag denial, and
+   interrupted download retry. Never inject fake clean events for acceptance.
+7. Test a one-day retention program through actual expiry. API denial must be
+   immediate; after the next successful hourly WebJob verify expired/abandoned
+   payloads are removed, OTP/session housekeeping works, and logs show success.
+8. Configure budget, failed WebJob, pending scan, Event Grid delivery-failure,
+   SMTP rejection/delivery, and Defender cap alerts. A budget/cap is not a total
+   spending limit. Record incomplete tests and obtain business/security approval.
+
+## 6. Changes and cleanup
+
+Build and publish code-only updates:
 
 ```powershell
-az acr create -g $rg -n $acr --sku Basic --admin-enabled false
-$acrId = az acr show -g $rg -n $acr --query id -o tsv
-az role assignment create --assignee-object-id $idPrincipal --assignee-principal-type ServicePrincipal `
-  --role AcrPull --scope $acrId
-
-# --no-logs avoids a Windows console encoding error; the build still runs server-side
-az acr build -r $acr -t upload-api:v1      --platform linux/amd64 --no-logs .\api
-az acr build -r $acr -t clamav-scanner:v1  --platform linux/amd64 --no-logs .\scanner
-az acr repository list -n $acr -o table     # confirm both images exist
+.\scripts\package.ps1
+az webapp deploy --resource-group '<your-rg>' --name '<your-app>' `
+  --src-path .\artifacts\app.zip --type zip
 ```
 
-## 6. Container Apps environment (VNet-injected) and Log Analytics
+Read [cleanup alternatives](docs/cleanup.md). The included WebJob shares the app
+plan; if it is disabled or fails, expiry still denies API access, but storage
+and stale-state cleanup lag. Monitor and reconcile failures.
 
-```powershell
-az monitor log-analytics workspace create -g $rg -n $law -l $location --quota 0.5 --retention-time 30
-$lawId  = az monitor log-analytics workspace show -g $rg -n $law --query customerId -o tsv
-$lawKey = az monitor log-analytics workspace get-shared-keys -g $rg -n $law --query primarySharedKey -o tsv
-$subnetId = az network vnet subnet show -g $rg --vnet-name $vnet -n snet-aca --query id -o tsv
+Delete only the dedicated pilot group after confirming it contains no shared
+services or retained records, following your organization's approved process.
+Do not delete shared DNS, relay, VPN, network, or monitoring resources.
 
-az containerapp env create -g $rg -n $env -l $location `
-  --infrastructure-subnet-resource-id $subnetId `
-  --logs-workspace-id $lawId --logs-workspace-key $lawKey
-```
+## References
 
-(The Log Analytics key is used only by this command and is not stored in the repo.)
-
-## 7. Static Web App (to learn its hostname for CORS)
-
-```powershell
-az staticwebapp create -g $rg -n $swaName -l $location --sku Free
-$swaHost = az staticwebapp show -g $rg -n $swaName --query defaultHostname -o tsv
-```
-
-## 8. ClamAV scan job (one isolated container per file)
-
-```powershell
-az containerapp job create -g $rg -n job-clamav-scan --environment $env `
-  --trigger-type Manual --replica-timeout 3600 --replica-retry-limit 0 `
-  --image "$acr.azurecr.io/clamav-scanner:v1" --cpu 2 --memory 4Gi `
-  --mi-user-assigned $idId --registry-server "$acr.azurecr.io" --registry-identity $idId `
-  --env-vars STORAGE_ACCOUNT_NAME=$storage AZURE_CLIENT_ID=$idClientId
-
-$jobId = az containerapp job show -g $rg -n job-clamav-scan --query id -o tsv
-
-# Let the broker start (only) this job
-az role assignment create --assignee-object-id $idPrincipal --assignee-principal-type ServicePrincipal `
-  --role "Container Apps Jobs Operator" --scope $jobId
-```
-
-## 9. Upload broker (Container App, scale-to-zero)
-
-```powershell
-az containerapp create -g $rg -n ca-upload-api --environment $env `
-  --image "$acr.azurecr.io/upload-api:v1" `
-  --user-assigned $idId --registry-server "$acr.azurecr.io" --registry-identity $idId `
-  --ingress external --target-port 8080 --min-replicas 0 --max-replicas 3 `
-  --cpu 0.5 --memory 1Gi `
-  --env-vars STORAGE_ACCOUNT_NAME=$storage AZURE_CLIENT_ID=$idClientId `
-             ALLOWED_ORIGIN="https://$swaHost" SCAN_JOB_ID=$jobId `
-             SCANNER_IMAGE="$acr.azurecr.io/clamav-scanner:v1"
-
-$apiFqdn = az containerapp show -g $rg -n ca-upload-api --query properties.configuration.ingress.fqdn -o tsv
-```
-
-## 10. Complete the v2 portal integrations and deploy
-
-```powershell
-$bootstrapAdmin = "<your-administrator-email>"
-.\scripts\upgrade.ps1 -ResourceGroup $rg -StorageAccount $storage `
-  -Registry $acr -StaticWebApp $swaName -BootstrapAdmin $bootstrapAdmin `
-  -Location $location -Environment $env -Identity $identity -Version v2
-```
-
-This creates private `auth`/`config` containers, ACS Email plus an Azure-managed
-sender domain, a linked communication service, an Event Grid topic/subscription,
-Defender for Storage on-upload scanning, and an hourly maintenance job. It builds
-and updates both images, deploys the UI from a temporary configured copy, and
-never edits the committed `frontend\config.js`. No WAF or Application Gateway
-is provisioned. The script is repeatable for the named deployment resources.
-
-The default Defender cap is **2,500 GB/month**; set `-DefenderScanCapGB` to your
-approved budget. Scan only department copies, not quarantine/auth/config/status.
-If the cap is exhausted, the API blocks retrieval until a clean result arrives.
-Defender scan-volume charges can exceed the rest of this architecture's costs.
-
-The resource-scoped ACS **Contributor** assignment is supported for managed-
-identity email sending, but is broader than send-only. For a production tenant,
-review a custom role with the documented communication-service read/write
-permissions. The shared demo identity also has Blob Data Contributor on the
-account: application roles enforce department separation; this is not separate
-storage identities or subscriptions per department.
-
-**Email lifecycle:** Microsoft currently lists ACS Email retirement on
-**September 30, 2028**. The integration works today but requires migration before
-that date. New customers must verify onboarding availability and sending quotas.
-Replace `sendMail` in `api\services.js` to use an approved alternative delivery
-provider if onboarding is restricted. See [Microsoft's lifecycle notice](https://learn.microsoft.com/en-us/azure/communication-services/acs-retirement-and-breaking-changes-guide).
-
-**Deletion precondition:** disable Blob/container soft delete and versioning if
-physical payload deletion is required. The script stops when these are enabled;
-do not override an enterprise records-retention policy without resolving the
-requirements conflict. No account key or public-storage firewall exception is
-needed.
-
-## 11. Verify
-
-```powershell
-Invoke-RestMethod "https://$apiFqdn/api/health"        # {"ok":true,...}
-
-# Unit tests (scanner tests use SDK doubles, no local Azure SDK required)
-Push-Location api
-npm ci
-npm test
-Pop-Location
-python -m unittest discover -s scanner -p test_scan.py
-
-# Manual CLI smoke test: asks for the email-delivered code, never prints a session token.
-.\test-upload.ps1 -Api "https://$apiFqdn" -Path .\README.md `
-  -Department sheriff -Email "<your-email>" -ProgramId "<active-program-uuid>"
-
-# Optional administrative integration test inside the private VNet.
-.\scripts\test_live.ps1 -ResourceGroup $rg -Api "https://$apiFqdn" `
-  -AdminEmail $bootstrapAdmin
-```
-
-The administrative integration test starts a one-off maintenance-job execution,
-creates a temporary program/session, and checks real ClamAV and Defender results,
-multi-block integrity, notification acceptance, retrieval deletion, EICAR rejection,
-and expiry. It removes its test records afterward. It requires administrative
-Azure access and does not replace testing actual OTP mailbox delivery and sign-in.
-
-First open the SWA URL, sign in as the bootstrap administrator, and use
-**Internal portal** to create programs and their recipient/retention settings.
-The catalog is intentionally empty until configured. Delegate department admins
-as needed. Then sign out and test the public flow with a separate email account.
-
-Verify clean uploads reach `awaiting_defender` and then `clean`; recipients get
-notifications; only authorised staff can download; and a completed download
-removes the file. Use the harmless EICAR antivirus test file only in an approved
-test and confirm it is blocked before department promotion. Test an interrupted
-download and an expired submission. Never inject a fabricated clean Defender
-result into production to make a test pass.
-
-Storage remains private. Use the status endpoint, the staff portal, or a
-VNet-connected administrator workstation for inspection. Do not open storage to
-the internet to troubleshoot.
-
-## Updating
-
-```powershell
-.\scripts\upgrade.ps1 -ResourceGroup $rg -StorageAccount $storage `
-  -Registry $acr -StaticWebApp $swaName -BootstrapAdmin $bootstrapAdmin `
-  -Location $location -Environment $env -Identity $identity -Version v3
-```
-
-Use a new image tag on each update. Rebuild scanner images regularly for fresh
-ClamAV signatures. The Docker build runs `freshclam` and fails if updating fails.
-Review image/OS advisories and monitor scanner age as an operating obligation.
-
-## Cleanup
-
-```powershell
-az group delete -n $rg --yes --no-wait
-```
-
-## Operating boundaries
-
-- Email OTP authenticates public and staff users; staff authorisation is separate.
-  An enterprise deployment can replace staff authentication with Entra ID/MFA.
-- Keep the exact SWA CORS origin; configure alerts for failed scan/cleanup jobs,
-  pending Defender results, delivery failures, and scan-cap exhaustion.
-- Files larger than `2 GiB - 1` bytes are rejected at initiation, rather than
-  accepting files that cannot pass ClamAV. Encrypted and over-limit archives fail closed.
-- API access stops exactly at expiry; physical deletion can lag up to one hour.
-  A completed server-side download triggers deletion but cannot prove local saving.
-- Audit stubs remain 30 days after payload deletion. Verified registration records
-  and departmental configuration persist; they are not uploaded file payloads.
-- Dependency audit currently reports the body-parser compressed-body advisory
-  through Express. Compressed JSON is explicitly rejected (`inflate: false`) and
-  covered by a regression test; do not claim the dependency audit is clean.
-
-## Troubleshooting
-
-| Symptom | Likely cause |
-| --- | --- |
-| `MissingSubscriptionRegistration` | Run the `az provider register` commands in step 1 |
-| Broker returns 500 on `/api/upload/init` | Identity lacks *Storage Blob Data Contributor*, or the private DNS zone isn't linked to the VNet (`nslookup <storage>.blob.core.windows.net` from inside the VNet must return a private IP) |
-| Upload stuck at `queued` | Identity lacks *Container Apps Jobs Operator* on the job, or `SCAN_JOB_ID` is wrong |
-| Browser CORS error | `ALLOWED_ORIGIN` doesn't exactly match `https://<swa-hostname>` |
-| `az acr build` UnicodeEncodeError on Windows | Use `--no-logs` (already in the commands above) |
-| Role assignments seem ignored | Wait a few minutes for Azure RBAC propagation |
-| OTP email not received | Check junk/quarantine, ACS operation status, domain linkage, role propagation and quota |
-| Stuck at `awaiting_defender` | Check Defender settings, its scan cap, Event Grid delivery and webhook authentication |
-| Download says ETag changed | File was modified after its scan; do not bypass the gate |
-| Physical deletion delayed | Check the hourly maintenance job; API expiry blocks access independently |
+- [App Service scheduled WebJobs](https://learn.microsoft.com/en-us/azure/app-service/tutorial-webjobs)
+- [App Service VNet integration](https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration)
+- [Outbound SMTP restrictions](https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-network/troubleshoot-outbound-smtp-connectivity)
+- [Defender on-upload scanning](https://learn.microsoft.com/en-us/azure/defender-for-cloud/on-upload-malware-scanning)
+- [Malware scanning limits](https://learn.microsoft.com/en-us/azure/defender-for-cloud/introduction-malware-scanning)
+- [Azure Table Storage SDK](https://learn.microsoft.com/en-us/javascript/api/overview/azure/data-tables-readme)

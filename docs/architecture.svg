@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="850" viewBox="0 0 1280 850">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L9,3 L0,6" fill="#0875bd"/></marker>
+    <style>text{font-family:Segoe UI,Arial,sans-serif;fill:#17324d}.h{font-size:22px;font-weight:700}.b{font-size:16px}.s{font-size:14px}.box{fill:white;stroke:#9bbdd7;stroke-width:2}.a{fill:none;stroke:#0875bd;stroke-width:3;marker-end:url(#arrow)}</style>
+  </defs>
+  <rect width="1280" height="850" fill="#f5f9fd"/>
+  <text x="35" y="46" font-size="29" font-weight="700">Secure file upload - App Service edition</text>
+  <text x="35" y="78" class="b">No ACS, ClamAV, registry, compute containers, Static Web Apps, WAF, or Application Gateway.</text>
+  <rect x="35" y="120" width="240" height="125" rx="12" class="box"/>
+  <text x="55" y="156" class="h">Users and staff</text>
+  <text x="55" y="186" class="b">Email OTP + app roles</text>
+  <text x="55" y="214" class="b">8 MiB streamed blocks</text>
+  <rect x="350" y="110" width="470" height="265" rx="15" fill="#e9f4fe" stroke="#0875bd" stroke-width="2"/>
+  <text x="372" y="145" class="h">Windows App Service + B1 plan</text>
+  <text x="372" y="178" class="b">Same-origin UI + Node API; managed identity</text>
+  <text x="372" y="208" class="b">Custom OTP generation and verification</text>
+  <text x="372" y="238" class="b">Upload, Defender result and retrieval gates</text>
+  <rect x="372" y="266" width="425" height="83" rx="10" class="box"/>
+  <text x="390" y="300" class="h">Hourly scheduled WebJob</text>
+  <text x="390" y="328" class="b">Same plan, identity and private access</text>
+  <path d="M275 182 H348" class="a"/>
+  <text x="282" y="165" class="s">HTTPS</text>
+  <rect x="900" y="130" width="335" height="140" rx="12" class="box"/>
+  <text x="922" y="166" class="h">Private SMTP relay</text>
+  <text x="922" y="198" class="b">Customer managed; TLS + private route</text>
+  <text x="922" y="228" class="b">OTPs and recipient notifications</text>
+  <path d="M820 200 H898" class="a"/>
+  <text x="837" y="184" class="s">SMTP</text>
+  <rect x="35" y="420" width="1200" height="225" rx="15" fill="#eaf7f1" stroke="#27805c" stroke-dasharray="8 5" stroke-width="2"/>
+  <text x="57" y="454" class="h">Private storage data paths - VNet integration, Blob + Table private endpoints and DNS</text>
+  <rect x="65" y="478" width="645" height="140" rx="12" class="box"/>
+  <text x="85" y="511" class="h">Azure Blob Storage</text>
+  <text x="85" y="541" class="b">Sheriff / Public Health / Corrections; status / auth / config</text>
+  <text x="85" y="569" class="b">Unscanned files stored privately; no direct user Blob access</text>
+  <text x="85" y="597" class="b">Only matching clean results + role + expiry checks allow retrieval</text>
+  <rect x="750" y="478" width="450" height="140" rx="12" class="box"/>
+  <text x="772" y="511" class="h">Azure Table Storage</text>
+  <text x="772" y="541" class="b">Email + salted OTP digest correlation</text>
+  <text x="772" y="569" class="b">Expiry / attempts / used state</text>
+  <text x="772" y="597" class="b">No plaintext OTPs; stale-row cleanup</text>
+  <path d="M480 375 V418" class="a"/>
+  <path d="M730 375 V400 H960 V418" class="a"/>
+  <rect x="65" y="700" width="410" height="105" rx="12" class="box"/>
+  <text x="85" y="738" class="h">Defender for Storage</text>
+  <text x="85" y="770" class="b">On-upload scan of committed department blobs</text>
+  <path d="M270 645 V698" class="a"/>
+  <rect x="560" y="700" width="400" height="105" rx="12" class="box"/>
+  <text x="580" y="738" class="h">Event Grid</text>
+  <text x="580" y="770" class="b">Authenticated webhook; exact ETag matching</text>
+  <path d="M475 750 H558" class="a"/>
+  <path d="M960 750 H1248 V320 H822" class="a"/>
+  <text x="988" y="716" class="s">HTTPS scan results</text>
+  <text x="35" y="834" class="s">Compute is App Service only. Blob storage containers remain. Scanning is asynchronous; missing/error/not-scanned results fail closed.</text>
+</svg>

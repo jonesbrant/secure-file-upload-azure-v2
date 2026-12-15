@@ -3,9 +3,11 @@
 const crypto = require("node:crypto");
 const { pipeline } = require("node:stream/promises");
 const express = require("express");
+const path = require("node:path");
 
 const BLOCK_SIZE = 8 * 1024 * 1024;
-const MAX_SCAN_BYTES = 2 * 1024 ** 3 - 1;
+// Deliberate application ceiling below Defender's documented 50 GB blob limit.
+const MAX_SCAN_BYTES = 49 * 1000 ** 3;
 const DEPARTMENTS = { sheriff: "Sheriff", "public-health": "Public Health", corrections: "Corrections" };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash = text => crypto.createHash("sha256").update(text).digest("hex");
@@ -22,7 +24,7 @@ function fail(status, message) {
 }
 
 function createPortal(services, env = {}) {
-  const { store, blob, sendMail, startScan, now } = services;
+  const { store, sendMail, otpStore, now } = services;
   const superAdmins = String(env.INTERNAL_ADMIN_EMAILS || "").split(",").map(email).filter(validEmail);
   const iso = () => new Date(now()).toISOString();
   const config = async department => await store.read("config", `${department}.json`) ||
@@ -60,9 +62,7 @@ function createPortal(services, env = {}) {
   }
   async function destroy(record, state) {
     // Never delete a replacement blob: each upload ID is immutable after commit.
-    for (const container of ["quarantine", record.department, "infected"]) {
-      await store.remove(container, record.blobName);
-    }
+    await store.remove(record.department, record.blobName);
     record.state = state;
     record.message = state === "retrieved" ? "Retrieved by authorised staff; stored file deleted." : "Retention expired; stored file deleted.";
     record.deletedUtc = iso();
@@ -88,6 +88,7 @@ function createPortal(services, env = {}) {
   }
   async function maintenance() {
     let deleted = 0;
+    let failed = 0;
     for await (const { value: item } of store.list("status")) {
       if (!UUID.test(item.uploadId || "")) continue;
       try {
@@ -111,12 +112,15 @@ function createPortal(services, env = {}) {
           }
         });
       } catch (error) {
+        failed++;
         console.error("Maintenance item failed", item.uploadId, error.status || "service");
       }
     }
     for await (const { name, value } of store.list("auth")) {
       if (value.expires && value.expires < now() - 86400000) await store.remove("auth", name);
     }
+    await otpStore.purge(now() - 86400000);
+    if (failed) throw new Error(`Maintenance failed for ${failed} submission(s).`);
     return { deleted };
   }
   return {
@@ -126,7 +130,7 @@ function createPortal(services, env = {}) {
 }
 
 function createApp(services, env = {}) {
-  const { store, blob, sendMail, startScan, now } = services;
+  const { store, blob, sendMail, otpStore, now } = services;
   const portal = createPortal(services, env);
   const app = express();
   app.disable("x-powered-by");
@@ -149,12 +153,12 @@ function createApp(services, env = {}) {
   });
   // Reject compression: avoids decompression bombs and body-parser's compressed-body advisory.
   app.use(express.json({ limit: "128kb", type: "application/json", inflate: false }));
-  app.get("/api/health", (req, res) => res.json({ ok: true, version: "2.0.0" }));
+  app.get("/api/health", (req, res) => res.json({ ok: true, version: "3.0.0" }));
 
   app.post("/api/auth/request", route(async (req, res) => {
     const address = email(req.body?.email);
     if (!validEmail(address)) fail(400, "Enter a valid email address.");
-    // Azure ingress appends the trusted connecting address; do not trust the first forwarded IP.
+    // App Service's front end appends the connecting client; reject user-supplied prefixes.
     const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress).split(",").pop().trim();
     await store.lock(`rate:${ip}`, async () => {
       const key = `rate/${hash(ip)}.json`;
@@ -164,14 +168,13 @@ function createApp(services, env = {}) {
       await store.write("auth", key, rate);
     });
     await store.lock(`otp:${address}`, async () => {
-      const key = `otp/${hash(address)}.json`;
-      const previous = await store.read("auth", key);
+      const previous = await otpStore.read(address);
       if (previous && previous.sentAt + 60000 > now()) fail(429, "Wait a minute before requesting another code.");
       const count = previous && previous.windowEnds > now() ? previous.count + 1 : 1;
       if (count > 5) fail(429, "Too many codes requested. Try again in one hour.");
       const code = String(crypto.randomInt(10000000, 100000000));
       const salt = crypto.randomBytes(24).toString("hex");
-      await store.write("auth", key, {
+      await otpStore.write(address, {
         salt, digest: hash(salt + code), attempts: 0, sentAt: now(), count,
         windowEnds: previous?.windowEnds > now() ? previous.windowEnds : now() + 3600000,
         expires: now() + 600000
@@ -186,14 +189,13 @@ function createApp(services, env = {}) {
     const address = email(req.body?.email);
     if (!validEmail(address) || !/^\d{8}$/.test(String(req.body?.code || ""))) fail(400, "Email and eight-digit code are required.");
     const result = await store.lock(`otp:${address}`, async () => {
-      const key = `otp/${hash(address)}.json`;
-      const challenge = await store.read("auth", key);
-      if (!challenge || challenge.expires < now() || challenge.attempts >= 5 || challenge.used) return null;
+      const challenge = await otpStore.read(address);
+      if (!challenge || challenge.expires <= now() || challenge.attempts >= 5 || challenge.used) return null;
       challenge.attempts++;
       const good = crypto.timingSafeEqual(Buffer.from(challenge.digest, "hex"),
         Buffer.from(hash(challenge.salt + req.body.code), "hex"));
       challenge.used = good;
-      await store.write("auth", key, challenge);
+      await otpStore.write(address, challenge);
       if (!good) return null;
       const accountKey = `users/${hash(address)}.json`;
       const account = await store.read("auth", accountKey) || { email: address, createdUtc: portal.iso() };
@@ -230,7 +232,8 @@ function createApp(services, env = {}) {
             !["awaiting_defender", "clean", "defender_error"].includes(record.state)) return;
         const stored = blob(container, record.blobName);
         const properties = await stored.getProperties();
-        if (String(properties.etag).replaceAll('"', "") !== String(data.eTag).replaceAll('"', "")) return;
+        if (!record.contentEtag || properties.etag !== record.contentEtag ||
+            String(properties.etag).replaceAll('"', "") !== String(data.eTag).replaceAll('"', "")) return;
         record.defenderEtag = properties.etag;
         record.defenderResult = data.scanResultType;
         record.defenderScannedUtc = data.scanFinishedTimeUtc;
@@ -240,7 +243,7 @@ function createApp(services, env = {}) {
         }
         if (data.scanResultType === "No threats found") {
           record.state = "clean";
-          record.message = "ClamAV and Microsoft Defender found no threats. Ready for authorised retrieval.";
+          record.message = "Microsoft Defender found no threats. Ready for authorized retrieval.";
         } else if (data.scanResultType === "Malicious") {
           await store.remove(container, record.blobName);
           record.state = "infected";
@@ -339,8 +342,7 @@ function createApp(services, env = {}) {
     const cfg = await portal.config(department);
     const program = cfg.programs.find(p => p.id === programId && p.active);
     if (!program) fail(400, "Choose an active program.");
-    // Reject files that cannot pass BOTH scanners instead of charging for unusable uploads.
-    if (!Number.isSafeInteger(size) || size < 1 || size > MAX_SCAN_BYTES) fail(400, "Files must be between 1 byte and 2 GiB minus 1 byte.");
+    if (!Number.isSafeInteger(size) || size < 1 || size > MAX_SCAN_BYTES) fail(400, "Files must be between 1 byte and 49 GB (decimal).");
     if (typeof reference !== "string" || reference.length > 200 || typeof details !== "string" || details.length > 4000) fail(400, "Reference or additional details exceed the allowed length.");
     const uploadId = crypto.randomUUID();
     const safeName = cleanName(fileName);
@@ -349,11 +351,11 @@ function createApp(services, env = {}) {
       blobName: `${programId}/${uploadId}/${safeName}`, reference, details,
       retentionDays: program.retentionDays, createdUtc: portal.iso(),
       expiresUtc: new Date(now() + program.retentionDays * 86400000).toISOString(),
-      state: "uploading", message: "Receiving encrypted upload into private intake quarantine."
+      state: "uploading", message: "Receiving upload into private departmental storage. Retrieval is blocked."
     };
     await portal.saveRecord(record);
     // A committed placeholder lets deletion remove abandoned uncommitted blocks too.
-    await blob("quarantine", record.blobName).commitBlockList([]);
+    await blob(record.department, record.blobName).commitBlockList([]);
     res.status(201).json({ uploadId });
   }));
   app.put("/api/upload/block", route(async (req, res) => {
@@ -364,7 +366,11 @@ function createApp(services, env = {}) {
     const expected = Math.min(BLOCK_SIZE, record.size - index * BLOCK_SIZE);
     const length = Number(req.headers["content-length"]);
     if (length !== expected) fail(400, "Block size does not match the declared file size.");
-    await blob("quarantine", record.blobName).stageBlock(blockId(index), req, length);
+    await store.lock(`upload:${record.uploadId}`, async () => {
+      const current = await portal.ownRecord(req.user, record.uploadId);
+      if (current.state !== "uploading" || portal.expired(current)) fail(409, "Upload is closed.");
+      await blob(record.department, record.blobName).stageBlock(blockId(index), req, length);
+    });
     res.sendStatus(201);
   }));
   app.post("/api/upload/complete", route(async (req, res) => {
@@ -375,27 +381,20 @@ function createApp(services, env = {}) {
       if (record.state !== "uploading") fail(409, "Upload has already been committed.");
       const expected = Math.ceil(record.size / BLOCK_SIZE);
       if (blockCount !== expected) fail(400, "Incorrect block count.");
-      const source = blob("quarantine", record.blobName);
+      const source = blob(record.department, record.blobName);
       const blocks = await source.getBlockList("uncommitted");
       const actual = blocks.uncommittedBlocks || [];
       for (let i = 0; i < expected; i++) {
         const block = actual.find(b => b.name === blockId(i));
         if (!block || block.size !== Math.min(BLOCK_SIZE, record.size - i * BLOCK_SIZE)) fail(400, "Missing or invalid upload block.");
       }
-      await source.commitBlockList(Array.from({ length: expected }, (_, i) => blockId(i)), {
+      const committed = await source.commitBlockList(Array.from({ length: expected }, (_, i) => blockId(i)), {
         blobHTTPHeaders: { blobContentType: "application/octet-stream" }
       });
-      record.state = "queued";
-      record.message = "Queued for isolated ClamAV intake scanning.";
+      record.contentEtag = committed.etag;
+      record.state = "awaiting_defender";
+      record.message = "Waiting for Microsoft Defender for Storage. Retrieval remains blocked.";
       await portal.saveRecord(record);
-      try {
-        await startScan(uploadId);
-      } catch (error) {
-        record.state = "error";
-        record.message = "Scanner could not start. File remains inaccessible in quarantine.";
-        await portal.saveRecord(record);
-        throw error;
-      }
       return { state: record.state };
     });
     res.status(202).json(result);
@@ -423,7 +422,7 @@ function createApp(services, env = {}) {
         await portal.destroy(record, "expired");
         fail(410, "Retention has expired.");
       }
-      if (record.state !== "clean" || record.defenderResult !== "No threats found") fail(409, "Both malware scans must be clean before retrieval.");
+      if (record.state !== "clean" || record.defenderResult !== "No threats found") fail(409, "Microsoft Defender must confirm the file is clean before retrieval.");
       const source = blob(record.department, record.blobName);
       const properties = await source.getProperties();
       if (properties.etag !== record.defenderEtag) fail(409, "File has changed since its Defender scan; retrieval blocked.");
@@ -439,6 +438,7 @@ function createApp(services, env = {}) {
       await portal.destroy(record, "retrieved");
     });
   }));
+  app.use(express.static(path.join(__dirname, "public"), { index: "index.html" }));
   app.use((error, req, res, next) => {
     console.error("Request failed", req.method, req.path, error.status || error.statusCode || "service");
     if (res.headersSent) return next(error);
