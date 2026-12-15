@@ -2,13 +2,15 @@
 
 ## Recommended: scheduled WebJob on the existing plan
 
-The package includes `App_Data/jobs/triggered/cleanup/run.cmd` and
+The package includes `App_Data/jobs/triggered/cleanup/run.sh` and
 `settings.job`. Kudu runs the existing Node maintenance code hourly at minute
-zero (`0 0 * * * *`, UTC). Windows Basic B1 or larger with **Always On** is the
+zero (`0 0 * * * *`, UTC). Linux Basic B1 or larger with **Always On** is the
 baseline. It adds no second compute service but consumes shared plan capacity.
 
-The WebJob inherits the same App Service identity/settings and private VNet
-connectivity as the app. It deletes expired and abandoned payloads, removes
+The `run.sh` entry point executes `node maintenance.js` from
+`$HOME/site/wwwroot`. The WebJob inherits the same App Service identity/settings
+as the app and uses public Blob/Table HTTPS endpoints with Microsoft Entra
+authorization; no VNet connectivity is needed. It deletes expired and abandoned payloads, removes
 30-day submission audit stubs, retries clean-file SMTP notifications, prunes
 stale Blob authentication/rate/session state, and prunes expired Table OTP rows
 after a 24-hour safety interval. There is no automatic Table TTL.
@@ -29,12 +31,12 @@ required, along with a reconciliation/retry procedure.
 | Alternative | When useful | Limits for this solution |
 |---|---|---|
 | Continuous WebJob with a timer | Frequent background work on the same plan | Must handle restarts, missed runs, distributed locking and failure visibility; more code than needed |
-| Timer-triggered Azure Function, deployed as code | Independent scaling, timer host and retry/monitoring | Adds compute beyond the requested App-Service-only baseline; select VNet-capable hosting for private Blob/Table/SMTP access |
+| Timer-triggered Azure Function, deployed as code | Independent scaling, timer host and retry/monitoring | Adds compute beyond the requested App-Service-only baseline; grant its identity appropriate public-endpoint Blob/Table roles and approved SMTP access |
 | Blob lifecycle management | Coarse, asynchronous age-based object expiry | Cannot enforce the entire per-program workflow, immediate download deletion, Table OTP cleanup, notification retry, or consistent status audit stubs |
 
 An in-process `setInterval` in the website is not a reliable primary scheduler.
 An external scheduler invoking a new HTTP maintenance endpoint would add a
 privileged endpoint and authentication burden; this repository intentionally
 does not expose one. Logic Apps or Automation can orchestrate cleanup in a
-different design, but require private connectivity, permissions, and separate
+different design, but require appropriate identity permissions, SMTP access, and separate
 cost/operating decisions; they are not provisioned here.

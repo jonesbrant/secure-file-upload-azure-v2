@@ -153,7 +153,7 @@ function createApp(services, env = {}) {
   });
   // Reject compression: avoids decompression bombs and body-parser's compressed-body advisory.
   app.use(express.json({ limit: "128kb", type: "application/json", inflate: false }));
-  app.get("/api/health", (req, res) => res.json({ ok: true, version: "3.0.0" }));
+  app.get("/api/health", (req, res) => res.json({ ok: true, version: "3.1.0" }));
 
   app.post("/api/auth/request", route(async (req, res) => {
     const address = email(req.body?.email);

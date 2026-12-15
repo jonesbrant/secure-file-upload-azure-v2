@@ -43,7 +43,7 @@ test("OTP expiry cleanup uses entity ETags and tolerates a concurrently refreshe
   assert.deepEqual(deleted, ["old"]);
 });
 
-test("private SMTP requires verified TLS and treats recipient rejection as a failure", async () => {
+test("customer SMTP requires verified TLS and treats recipient rejection as a failure", async () => {
   let configuration, message;
   const send = createMailer({ SMTP_HOST: "smtp.private.example", SMTP_FROM: "sender@example.com" }, config => {
     configuration = config;

@@ -129,7 +129,7 @@ test("anonymous and cross-origin callers cannot reach protected APIs", async t =
   const f = await fixture(t);
   assert.equal((await f.call("/api/catalog")).status, 401);
   assert.equal((await f.call("/api/health", "GET", undefined, null, { Origin: "https://evil.example" })).status, 403);
-  assert.equal((await f.call("/api/health")).value.version, "3.0.0");
+  assert.equal((await f.call("/api/health")).value.version, "3.1.0");
 });
 test("compressed JSON is rejected before decompression", async t => {
   const f = await fixture(t);

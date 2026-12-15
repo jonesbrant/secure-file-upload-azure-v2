@@ -1,8 +1,8 @@
 {
   "name": "fileupload-api",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
-  "description": "App Service file intake with Table Storage OTPs, private SMTP, and Defender for Storage.",
+  "description": "Linux App Service file intake with public storage endpoints, managed identity, Table OTPs, SMTP, and Defender.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

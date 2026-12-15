@@ -15,37 +15,11 @@ param adminEmails string
 @secure()
 @minLength(32)
 param defenderEventKey string
-param vnetCidr string = '10.40.0.0/16'
-param appSubnetCidr string = '10.40.0.0/26'
-param privateEndpointSubnetCidr string = '10.40.1.0/27'
 
 var storageName = '${namePrefix}st'
 var containers = ['sheriff', 'public-health', 'corrections', 'status', 'auth', 'config']
 var blobRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
 var tableRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')
-
-resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
-  name: '${namePrefix}-vnet'
-  location: location
-  properties: {
-    addressSpace: { addressPrefixes: [vnetCidr] }
-    subnets: [
-      {
-        name: 'snet-appservice'
-        properties: {
-          addressPrefix: appSubnetCidr
-          delegations: [
-            { name: 'appservice', properties: { serviceName: 'Microsoft.Web/serverFarms' } }
-          ]
-        }
-      }
-      {
-        name: 'snet-pe'
-        properties: { addressPrefix: privateEndpointSubnetCidr, privateEndpointNetworkPolicies: 'Disabled' }
-      }
-    ]
-  }
-}
 
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageName
@@ -58,8 +32,8 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     allowSharedKeyAccess: false
     supportsHttpsTrafficOnly: true
     minimumTlsVersion: 'TLS1_2'
-    publicNetworkAccess: 'Disabled'
-    networkAcls: { defaultAction: 'Deny', bypass: 'AzureServices' }
+    publicNetworkAccess: 'Enabled'
+    networkAcls: { defaultAction: 'Allow', bypass: 'None', ipRules: [], virtualNetworkRules: [] }
   }
 }
 resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
@@ -88,67 +62,25 @@ resource otpTable 'Microsoft.Storage/storageAccounts/tableServices/tables@2023-0
   name: 'OtpChallenges'
   properties: {}
 }
-resource dns 'Microsoft.Network/privateDnsZones@2020-06-01' = [
-  for service in ['blob', 'table']: {
-    name: 'privatelink.${service}.core.windows.net'
-    location: 'global'
-  }
-]
-resource links 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = [
-  for (service, i) in ['blob', 'table']: {
-    parent: dns[i]
-    name: '${namePrefix}-${service}'
-    location: 'global'
-    properties: { virtualNetwork: { id: vnet.id }, registrationEnabled: false }
-  }
-]
-resource endpoints 'Microsoft.Network/privateEndpoints@2024-05-01' = [
-  for service in ['blob', 'table']: {
-    name: '${namePrefix}-pe-${service}'
-    location: location
-    properties: {
-      subnet: { id: '${vnet.id}/subnets/snet-pe' }
-      privateLinkServiceConnections: [
-        {
-          name: service
-          properties: { privateLinkServiceId: storage.id, groupIds: [service] }
-        }
-      ]
-    }
-  }
-]
-resource zoneGroups 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = [
-  for (service, i) in ['blob', 'table']: {
-    parent: endpoints[i]
-    name: 'default'
-    properties: {
-      privateDnsZoneConfigs: [
-        { name: service, properties: { privateDnsZoneId: dns[i].id } }
-      ]
-    }
-  }
-]
-
 resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   name: '${namePrefix}-plan'
   location: location
-  kind: 'app'
+  kind: 'linux'
   sku: { name: 'B1', tier: 'Basic', capacity: 1 }
-  properties: { reserved: false }
+  properties: { reserved: true }
 }
 resource web 'Microsoft.Web/sites@2024-04-01' = {
   name: '${namePrefix}-web'
   location: location
-  kind: 'app'
+  kind: 'app,linux'
   identity: { type: 'SystemAssigned' }
   properties: {
     serverFarmId: plan.id
     httpsOnly: true
-    virtualNetworkSubnetId: '${vnet.id}/subnets/snet-appservice'
-    vnetRouteAllEnabled: true
     siteConfig: {
       alwaysOn: true
-      use32BitWorkerProcess: false
+      linuxFxVersion: 'NODE|24-lts'
+      appCommandLine: 'node server.js'
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       scmMinTlsVersion: '1.2'
@@ -161,8 +93,8 @@ resource appsettings 'Microsoft.Web/sites/config@2024-04-01' = {
   parent: web
   name: 'appsettings'
   properties: {
-    WEBSITE_NODE_DEFAULT_VERSION: '~22'
     WEBSITE_RUN_FROM_PACKAGE: '1'
+    WEBSITES_ENABLE_APP_SERVICE_STORAGE: 'true'
     SCM_DO_BUILD_DURING_DEPLOYMENT: 'false'
     STORAGE_ACCOUNT_NAME: storage.name
     OTP_TABLE_NAME: otpTable.name

@@ -5,13 +5,10 @@ param(
   [Parameter(Mandatory)][string]$SmtpHost,
   [Parameter(Mandatory)][string]$SmtpFrom,
   [Parameter(Mandatory)][string]$AdminEmails,
-  [string]$Location = 'westus',
+  [string]$Location = 'westus2',
   [int]$SmtpPort = 587,
   [string]$SmtpUser = '',
-  [SecureString]$SmtpPassword,
-  [string]$VnetCidr = '10.40.0.0/16',
-  [string]$AppSubnetCidr = '10.40.0.0/26',
-  [string]$PrivateEndpointSubnetCidr = '10.40.1.0/27'
+  [SecureString]$SmtpPassword
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -27,8 +24,6 @@ try {
     smtpHost = @{value=$SmtpHost}; smtpFrom = @{value=$SmtpFrom}; smtpPort = @{value=$SmtpPort}
     smtpUser = @{value=$SmtpUser}; smtpPassword = @{value=''}; adminEmails = @{value=$AdminEmails}
     defenderEventKey = @{value=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))}
-    vnetCidr = @{value=$VnetCidr}; appSubnetCidr = @{value=$AppSubnetCidr}
-    privateEndpointSubnetCidr = @{value=$PrivateEndpointSubnetCidr}
   }
   if ($SmtpPassword) {
     $parameters.smtpPassword.value = [Net.NetworkCredential]::new('', $SmtpPassword).Password
@@ -49,7 +44,7 @@ try {
   for ($i=0; $i -lt 24; $i++) {
     try {
       $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 30
-      if ($health.ok -and $health.version -eq '3.0.0') { $healthy = $true; break }
+      if ($health.ok -and $health.version -eq '3.1.0') { $healthy = $true; break }
     } catch {}
     Start-Sleep 10
   }

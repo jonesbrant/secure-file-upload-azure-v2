@@ -5,7 +5,7 @@ $temporary = Join-Path ([IO.Path]::GetTempPath()) ('secure-upload-package-' + [g
 $archive = Join-Path ([IO.Path]::GetTempPath()) ('secure-upload-' + [guid]::NewGuid() + '.zip')
 New-Item -ItemType Directory -Path $temporary | Out-Null
 try {
-  foreach ($name in @('package.json','package-lock.json','server.js','portal.js','services.js','maintenance.js','web.config')) {
+  foreach ($name in @('package.json','package-lock.json','server.js','portal.js','services.js','maintenance.js')) {
     Copy-Item -LiteralPath (Join-Path $root "api\$name") -Destination $temporary
   }
   Copy-Item -LiteralPath (Join-Path $root 'frontend') -Destination (Join-Path $temporary 'public') -Recurse
@@ -21,6 +21,10 @@ try {
   New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::CreateFromDirectory($temporary, $archive)
+  $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Update)
+  try {
+    $zip.GetEntry('App_Data/jobs/triggered/cleanup/run.sh').ExternalAttributes = [Convert]::ToInt32('81ED0000', 16)
+  } finally { $zip.Dispose() }
   Move-Item -LiteralPath $archive -Destination $destination -Force
   Write-Output $destination
 } finally {
