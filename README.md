@@ -5,6 +5,18 @@ This is a separate clone of the original solution, refactored to use an
 **App Service plan and Windows App Service for all application compute**.
 It does not deploy or change the original demo.
 
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjonesbrant%2Fsecure-file-upload-azure-v2%2Fmain%2Fazuredeploy.json)
+
+**Customer deployment:** click the button, select your subscription and a **new**
+resource group, enter approved private SMTP/admin/network settings, then select
+**Review + create > Create**. No local CLI, Git clone, or image build is needed.
+The deployment provisions infrastructure, installs the pinned application ZIP
+from the public GitHub release, then enables Defender event delivery and scanning.
+See [portal deployment instructions](DEPLOY.md#one-click-customer-deployment).
+Your network team must still connect the new VNet to the existing private relay;
+the button does not create that relay, a VPN, or peering. Use a region with B1
+quota. Azure permissions, service charges, and the acceptance checklist apply.
+
 ![App Service, private SMTP, Table OTP, and Defender architecture](docs/architecture.svg)
 
 ## What changed

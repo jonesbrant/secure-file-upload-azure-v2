@@ -4,7 +4,68 @@ This edition uses a Windows App Service with a built-in Node.js runtime and a
 scheduled WebJob. It needs no registry, image build, Docker, ClamAV, ACS, Static
 Web Apps, Container Apps, WAF, or Application Gateway. Existing deployments are
 not upgraded in place: use a **new dedicated resource group and storage account**.
-No Azure deployment was performed as part of this repository refactor.
+
+## One-click customer deployment
+
+[![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fjonesbrant%2Fsecure-file-upload-azure-v2%2Fmain%2Fazuredeploy.json)
+
+1. Have your network/messaging teams supply the prerequisites below: approved
+   CIDRs, private SMTP hostname/port/sender, credentials if required, and the
+   routing/DNS plan from the new VNet. Obtain a bootstrap administrator email.
+2. Click **Deploy to Azure** and sign in to **your** tenant. Select your
+   subscription and create a **new dedicated resource group**. Nothing in the
+   template points to the author's subscription or storage account.
+3. Choose a **Location** with Windows **Basic B1** App Service quota. Resource
+   group location is only metadata; the Location parameter controls regional
+   resources. Zero quota is a subscription restriction, not a reason to deploy
+   an unapproved, more expensive SKU.
+4. Keep the generated **Name Prefix**, or supply a unique lowercase alphanumeric
+   prefix of 3-16 characters. Enter **SMTP Host**, **SMTP From**, **Admin Emails**,
+   approved CIDRs, and port (normally 587). For authenticated SMTP, provide both
+   **SMTP User** and **SMTP Password**; otherwise leave both empty.
+5. Keep the automatically generated **Defender Event Key**. It is a secure
+   parameter, not a password the customer must invent. The initial scan cap is
+   **100 GB/month** to limit demo scanning costs; adjust it for approved volume.
+   The cap can leave files unscanned/blocked and is not a total cost ceiling.
+6. Select **Review + create**, inspect validation and charges, then **Create**.
+   Azure deploys the native Windows app/plan, private Blob/Table infrastructure
+   and IAM, installs release `v3.0.0/app.zip` with the ARM **ZipDeploy** extension,
+   then configures the authenticated Event Grid subscription and Defender.
+   There are no deployment-script containers or locally executed scripts.
+7. Open **Deployment > Outputs > appUrl**. Have the network team establish and
+   verify relay connectivity. Complete **section 5, Acceptance before customer
+   use**, including a received OTP, genuine scan results, and WebJob execution.
+   An infrastructure success or healthy website does not prove email delivery.
+
+The portal collects passwords as secure strings. Do not put credentials in the
+button URL or a parameter file checked into Git. The deployment identity needs
+permission to create resources **and role assignments** (for example, Owner, or
+Contributor plus Role Based Access Control Administrator at the required scope).
+Required providers must be registered; subscription policy and regional quota
+can block deployment. Read the error rather than disabling storage privacy.
+
+The public template is compiled from `infra/oneclick.bicep`, reusing both existing
+Bicep modules. Its nested deployments are self-contained; the only downloaded
+application artifact is the versioned public release ZIP. The release includes a
+SHA-256 checksum for review; ARM ZipDeploy does not itself enforce that checksum.
+Customers who cannot download GitHub release assets need an approved internal
+artifact mirror and a reviewed template change.
+
+For code updates, follow section 6 rather than rerunning the whole template.
+Redeploying with a newly generated webhook key briefly rotates event
+authentication. The template creates a new network; it deliberately does not
+alter a shared corporate VNet, DNS service, VPN, or relay.
+
+Maintainers regenerate `azuredeploy.json` with `scripts\build-template.ps1` after
+editing its Bicep sources, and publish a tested, versioned `app.zip` release before
+changing the pinned package URL. Do not commit generated secrets or app ZIPs.
+
+Validation performed: the complete ARM template was validated and deployed
+against the existing v2 pilot in Azure, including public-release ZIP retrieval,
+Defender webhook setup, live managed-identity Blob/Table operations through
+private endpoints, a genuine clean scan result, and successful scheduled-job
+cleanup. Customer relay delivery and customer-specific network/policy/quota
+conditions still require acceptance in the customer's environment.
 
 ## 1. Prerequisites and decisions
 
@@ -168,7 +229,7 @@ for an explicitly chosen user-assigned-identity configuration.
 ### Defender and Event Grid
 
 - Defender account override enabled; on-upload malware scanning enabled;
-  starting scan cap **2,500 GB/month**; sensitive-data discovery off.
+  starting scan cap **100 GB/month**; sensitive-data discovery off.
 - Exclude only `auth/`, `config/`, `status/` from **Blob** scanning.
   **Do not exclude the departmental containers.** Defender does not scan OTP
   table entities. Do not carry over quarantine exclusions from the old design.

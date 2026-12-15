@@ -1,0 +1,751 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.39.26.7824",
+      "templateHash": "4321113690803846828"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region with Windows Basic B1 App Service quota and Defender for Storage support."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "[format('fu{0}', uniqueString(resourceGroup().id))]",
+      "minLength": 3,
+      "maxLength": 16,
+      "metadata": {
+        "description": "Globally unique lowercase alphanumeric prefix, 3-16 characters. The generated default is recommended."
+      }
+    },
+    "smtpHost": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Private SMTP relay FQDN. Private routing and DNS from the new VNet must be configured by your network team."
+      }
+    },
+    "smtpFrom": {
+      "type": "string",
+      "minLength": 3,
+      "metadata": {
+        "description": "Sender email address approved by your SMTP relay administrator."
+      }
+    },
+    "adminEmails": {
+      "type": "string",
+      "minLength": 3,
+      "metadata": {
+        "description": "Bootstrap portal administrator email address, or a comma-separated list."
+      }
+    },
+    "smtpPort": {
+      "type": "int",
+      "defaultValue": 587,
+      "minValue": 1,
+      "maxValue": 65535,
+      "metadata": {
+        "description": "587 uses required STARTTLS; 465 uses implicit TLS. Other ports require STARTTLS."
+      }
+    },
+    "smtpUser": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional SMTP authentication username. Leave both credentials empty for an approved subnet-allowlisted relay."
+      }
+    },
+    "smtpPassword": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "SMTP password, if authentication is required. Never place a real password in source control."
+      }
+    },
+    "vnetCidr": {
+      "type": "string",
+      "defaultValue": "10.40.0.0/16",
+      "metadata": {
+        "description": "New VNet range. Obtain an approved, non-overlapping CIDR from your network team."
+      }
+    },
+    "appSubnetCidr": {
+      "type": "string",
+      "defaultValue": "10.40.0.0/26",
+      "metadata": {
+        "description": "Dedicated App Service integration subnet within the VNet; /26 is recommended."
+      }
+    },
+    "privateEndpointSubnetCidr": {
+      "type": "string",
+      "defaultValue": "10.40.1.0/27",
+      "metadata": {
+        "description": "Dedicated private-endpoint subnet within the VNet."
+      }
+    },
+    "defenderScanCapGB": {
+      "type": "int",
+      "defaultValue": 100,
+      "minValue": 1,
+      "metadata": {
+        "description": "Defender on-upload scan cap in GB/month. A cap is not a total spending limit. Unscanned files remain blocked."
+      }
+    },
+    "defenderEventKey": {
+      "type": "securestring",
+      "defaultValue": "[format('{0}{1}', newGuid(), newGuid())]",
+      "minLength": 32,
+      "metadata": {
+        "description": "Automatically generated webhook authentication secret. Keep the generated default. Redeployment rotates it unless you provide the existing value."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/sites/extensions",
+      "apiVersion": "2024-04-01",
+      "name": "[format('{0}/{1}', format('{0}-web', parameters('namePrefix')), 'ZipDeploy')]",
+      "properties": {
+        "packageUri": "https://github.com/jonesbrant/secure-file-upload-azure-v2/releases/download/v3.0.0/app.zip"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'secure-upload-infrastructure')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "secure-upload-infrastructure",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "namePrefix": {
+            "value": "[parameters('namePrefix')]"
+          },
+          "smtpHost": {
+            "value": "[parameters('smtpHost')]"
+          },
+          "smtpFrom": {
+            "value": "[parameters('smtpFrom')]"
+          },
+          "smtpPort": {
+            "value": "[parameters('smtpPort')]"
+          },
+          "smtpUser": {
+            "value": "[parameters('smtpUser')]"
+          },
+          "smtpPassword": {
+            "value": "[parameters('smtpPassword')]"
+          },
+          "adminEmails": {
+            "value": "[parameters('adminEmails')]"
+          },
+          "defenderEventKey": {
+            "value": "[parameters('defenderEventKey')]"
+          },
+          "vnetCidr": {
+            "value": "[parameters('vnetCidr')]"
+          },
+          "appSubnetCidr": {
+            "value": "[parameters('appSubnetCidr')]"
+          },
+          "privateEndpointSubnetCidr": {
+            "value": "[parameters('privateEndpointSubnetCidr')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.39.26.7824",
+              "templateHash": "12821328688106400360"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]"
+            },
+            "namePrefix": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 16,
+              "metadata": {
+                "description": "Globally unique lowercase letters and digits, 3-16 characters."
+              }
+            },
+            "smtpHost": {
+              "type": "string"
+            },
+            "smtpFrom": {
+              "type": "string"
+            },
+            "smtpPort": {
+              "type": "int",
+              "defaultValue": 587
+            },
+            "smtpUser": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "smtpPassword": {
+              "type": "securestring",
+              "defaultValue": ""
+            },
+            "adminEmails": {
+              "type": "string"
+            },
+            "defenderEventKey": {
+              "type": "securestring",
+              "minLength": 32
+            },
+            "vnetCidr": {
+              "type": "string",
+              "defaultValue": "10.40.0.0/16"
+            },
+            "appSubnetCidr": {
+              "type": "string",
+              "defaultValue": "10.40.0.0/26"
+            },
+            "privateEndpointSubnetCidr": {
+              "type": "string",
+              "defaultValue": "10.40.1.0/27"
+            }
+          },
+          "variables": {
+            "storageName": "[format('{0}st', parameters('namePrefix'))]",
+            "containers": [
+              "sheriff",
+              "public-health",
+              "corrections",
+              "status",
+              "auth",
+              "config"
+            ],
+            "blobRole": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+            "tableRole": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/virtualNetworks",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-vnet', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "addressSpace": {
+                  "addressPrefixes": [
+                    "[parameters('vnetCidr')]"
+                  ]
+                },
+                "subnets": [
+                  {
+                    "name": "snet-appservice",
+                    "properties": {
+                      "addressPrefix": "[parameters('appSubnetCidr')]",
+                      "delegations": [
+                        {
+                          "name": "appservice",
+                          "properties": {
+                            "serviceName": "Microsoft.Web/serverFarms"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "name": "snet-pe",
+                    "properties": {
+                      "addressPrefix": "[parameters('privateEndpointSubnetCidr')]",
+                      "privateEndpointNetworkPolicies": "Disabled"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "name": "[variables('storageName')]",
+              "location": "[parameters('location')]",
+              "kind": "StorageV2",
+              "sku": {
+                "name": "Standard_LRS"
+              },
+              "properties": {
+                "accessTier": "Hot",
+                "allowBlobPublicAccess": false,
+                "allowSharedKeyAccess": false,
+                "supportsHttpsTrafficOnly": true,
+                "minimumTlsVersion": "TLS1_2",
+                "publicNetworkAccess": "Disabled",
+                "networkAcls": {
+                  "defaultAction": "Deny",
+                  "bypass": "AzureServices"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', variables('storageName'), 'default')]",
+              "properties": {
+                "deleteRetentionPolicy": {
+                  "enabled": false
+                },
+                "containerDeleteRetentionPolicy": {
+                  "enabled": false
+                },
+                "isVersioningEnabled": false
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "blobContainers",
+                "count": "[length(variables('containers'))]"
+              },
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', variables('storageName'), 'default', variables('containers')[copyIndex()])]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageName'), 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/tableServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', variables('storageName'), 'default')]",
+              "properties": {},
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/tableServices/tables",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', variables('storageName'), 'default', 'OtpChallenges')]",
+              "properties": {},
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/tableServices', variables('storageName'), 'default')]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "dns",
+                "count": "[length(createArray('blob', 'table'))]"
+              },
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2020-06-01",
+              "name": "[format('privatelink.{0}.core.windows.net', createArray('blob', 'table')[copyIndex()])]",
+              "location": "global"
+            },
+            {
+              "copy": {
+                "name": "links",
+                "count": "[length(createArray('blob', 'table'))]"
+              },
+              "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+              "apiVersion": "2020-06-01",
+              "name": "[format('{0}/{1}', format('privatelink.{0}.core.windows.net', createArray('blob', 'table')[copyIndex()]), format('{0}-{1}', parameters('namePrefix'), createArray('blob', 'table')[copyIndex()]))]",
+              "location": "global",
+              "properties": {
+                "virtualNetwork": {
+                  "id": "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix')))]"
+                },
+                "registrationEnabled": false
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', format('privatelink.{0}.core.windows.net', createArray('blob', 'table')[copyIndex()]))]",
+                "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "endpoints",
+                "count": "[length(createArray('blob', 'table'))]"
+              },
+              "type": "Microsoft.Network/privateEndpoints",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}-pe-{1}', parameters('namePrefix'), createArray('blob', 'table')[copyIndex()])]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "subnet": {
+                  "id": "[format('{0}/subnets/snet-pe', resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix'))))]"
+                },
+                "privateLinkServiceConnections": [
+                  {
+                    "name": "[createArray('blob', 'table')[copyIndex()]]",
+                    "properties": {
+                      "privateLinkServiceId": "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+                      "groupIds": [
+                        "[createArray('blob', 'table')[copyIndex()]]"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+                "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "zoneGroups",
+                "count": "[length(createArray('blob', 'table'))]"
+              },
+              "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+              "apiVersion": "2024-05-01",
+              "name": "[format('{0}/{1}', format('{0}-pe-{1}', parameters('namePrefix'), createArray('blob', 'table')[copyIndex()]), 'default')]",
+              "properties": {
+                "privateDnsZoneConfigs": [
+                  {
+                    "name": "[createArray('blob', 'table')[copyIndex()]]",
+                    "properties": {
+                      "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', format('privatelink.{0}.core.windows.net', createArray('blob', 'table')[copyIndex()]))]"
+                    }
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', format('privatelink.{0}.core.windows.net', createArray('blob', 'table')[copyIndex()]))]",
+                "[resourceId('Microsoft.Network/privateEndpoints', format('{0}-pe-{1}', parameters('namePrefix'), createArray('blob', 'table')[copyIndex()]))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/serverfarms",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}-plan', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "kind": "app",
+              "sku": {
+                "name": "B1",
+                "tier": "Basic",
+                "capacity": 1
+              },
+              "properties": {
+                "reserved": false
+              }
+            },
+            {
+              "type": "Microsoft.Web/sites",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}-web', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "kind": "app",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": {
+                "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('namePrefix')))]",
+                "httpsOnly": true,
+                "virtualNetworkSubnetId": "[format('{0}/subnets/snet-appservice', resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix'))))]",
+                "vnetRouteAllEnabled": true,
+                "siteConfig": {
+                  "alwaysOn": true,
+                  "use32BitWorkerProcess": false,
+                  "ftpsState": "Disabled",
+                  "minTlsVersion": "1.2",
+                  "scmMinTlsVersion": "1.2",
+                  "healthCheckPath": "/api/health",
+                  "http20Enabled": true
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('namePrefix')))]",
+                "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-vnet', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}/{1}', format('{0}-web', parameters('namePrefix')), 'appsettings')]",
+              "properties": {
+                "WEBSITE_NODE_DEFAULT_VERSION": "~22",
+                "WEBSITE_RUN_FROM_PACKAGE": "1",
+                "SCM_DO_BUILD_DURING_DEPLOYMENT": "false",
+                "STORAGE_ACCOUNT_NAME": "[variables('storageName')]",
+                "OTP_TABLE_NAME": "OtpChallenges",
+                "ALLOWED_ORIGIN": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01').defaultHostName)]",
+                "PORTAL_URL": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01').defaultHostName)]",
+                "INTERNAL_ADMIN_EMAILS": "[parameters('adminEmails')]",
+                "SMTP_HOST": "[parameters('smtpHost')]",
+                "SMTP_PORT": "[string(parameters('smtpPort'))]",
+                "SMTP_FROM": "[parameters('smtpFrom')]",
+                "SMTP_USER": "[parameters('smtpUser')]",
+                "SMTP_PASSWORD": "[parameters('smtpPassword')]",
+                "DEFENDER_EVENT_KEY": "[parameters('defenderEventKey')]",
+                "DEFENDER_TOPIC_ID": "[resourceId('Microsoft.EventGrid/topics', format('{0}-scan-results', parameters('namePrefix')))]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/tableServices/tables', variables('storageName'), 'default', 'OtpChallenges')]",
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+                "[resourceId('Microsoft.EventGrid/topics', format('{0}-scan-results', parameters('namePrefix')))]",
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}/{1}', format('{0}-web', parameters('namePrefix')), 'ftp')]",
+              "properties": {
+                "allow": false
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}/{1}', format('{0}-web', parameters('namePrefix')), 'scm')]",
+              "properties": {
+                "allow": false
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Web/sites/config",
+              "apiVersion": "2024-04-01",
+              "name": "[format('{0}/{1}', format('{0}-web', parameters('namePrefix')), 'logs')]",
+              "properties": {
+                "applicationLogs": {
+                  "fileSystem": {
+                    "level": "Information"
+                  }
+                },
+                "httpLogs": {
+                  "fileSystem": {
+                    "enabled": true,
+                    "retentionInDays": 7,
+                    "retentionInMb": 35
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Storage/storageAccounts/{0}', variables('storageName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', variables('storageName')), resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), variables('blobRole'))]",
+              "properties": {
+                "roleDefinitionId": "[variables('blobRole')]",
+                "principalId": "[reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Storage/storageAccounts/{0}/tableServices/{1}/tables/{2}', variables('storageName'), 'default', 'OtpChallenges')]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/tableServices/tables', variables('storageName'), 'default', 'OtpChallenges'), resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), variables('tableRole'))]",
+              "properties": {
+                "roleDefinitionId": "[variables('tableRole')]",
+                "principalId": "[reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/tableServices/tables', variables('storageName'), 'default', 'OtpChallenges')]",
+                "[resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.EventGrid/topics",
+              "apiVersion": "2025-02-15",
+              "name": "[format('{0}-scan-results', parameters('namePrefix'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "inputSchema": "EventGridSchema",
+                "publicNetworkAccess": "Enabled",
+                "minimumTlsVersionAllowed": "1.2"
+              }
+            }
+          ],
+          "outputs": {
+            "appName": {
+              "type": "string",
+              "value": "[format('{0}-web', parameters('namePrefix'))]"
+            },
+            "appUrl": {
+              "type": "string",
+              "value": "[format('https://{0}', reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01').defaultHostName)]"
+            },
+            "storageAccount": {
+              "type": "string",
+              "value": "[variables('storageName')]"
+            },
+            "otpTableName": {
+              "type": "string",
+              "value": "OtpChallenges"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "secure-upload-defender",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "namePrefix": {
+            "value": "[parameters('namePrefix')]"
+          },
+          "defenderEventKey": {
+            "value": "[parameters('defenderEventKey')]"
+          },
+          "defenderScanCapGB": {
+            "value": "[parameters('defenderScanCapGB')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.39.26.7824",
+              "templateHash": "16868510270922675982"
+            }
+          },
+          "parameters": {
+            "namePrefix": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 16
+            },
+            "defenderEventKey": {
+              "type": "securestring"
+            },
+            "defenderScanCapGB": {
+              "type": "int",
+              "defaultValue": 100,
+              "minValue": 1
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.EventGrid/eventSubscriptions",
+              "apiVersion": "2022-06-15",
+              "scope": "[format('Microsoft.EventGrid/topics/{0}', format('{0}-scan-results', parameters('namePrefix')))]",
+              "name": "defender-to-app",
+              "properties": {
+                "eventDeliverySchema": "EventGridSchema",
+                "filter": {
+                  "includedEventTypes": [
+                    "Microsoft.Security.MalwareScanningResult"
+                  ]
+                },
+                "destination": {
+                  "endpointType": "WebHook",
+                  "properties": {
+                    "endpointUrl": "[format('https://{0}/api/events/defender', reference(resourceId('Microsoft.Web/sites', format('{0}-web', parameters('namePrefix'))), '2024-04-01').defaultHostName)]",
+                    "deliveryAttributeMappings": [
+                      {
+                        "name": "X-Defender-Key",
+                        "type": "Static",
+                        "properties": {
+                          "value": "[parameters('defenderEventKey')]",
+                          "isSecret": true
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Security/defenderForStorageSettings",
+              "apiVersion": "2025-06-01",
+              "scope": "[format('Microsoft.Storage/storageAccounts/{0}', format('{0}st', parameters('namePrefix')))]",
+              "name": "current",
+              "properties": {
+                "isEnabled": true,
+                "overrideSubscriptionLevelSettings": true,
+                "sensitiveDataDiscovery": {
+                  "isEnabled": false
+                },
+                "malwareScanning": {
+                  "onUpload": {
+                    "isEnabled": true,
+                    "capGBPerMonth": "[parameters('defenderScanCapGB')]",
+                    "filters": {
+                      "excludeBlobsWithPrefix": [
+                        "auth/",
+                        "config/",
+                        "status/"
+                      ]
+                    }
+                  },
+                  "scanResultsEventGridTopicResourceId": "[resourceId('Microsoft.EventGrid/topics', format('{0}-scan-results', parameters('namePrefix')))]",
+                  "blobScanResultsOptions": "blobIndexTags"
+                }
+              },
+              "dependsOn": [
+                "[extensionResourceId(resourceId('Microsoft.EventGrid/topics', format('{0}-scan-results', parameters('namePrefix'))), 'Microsoft.EventGrid/eventSubscriptions', 'defender-to-app')]"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites/extensions', format('{0}-web', parameters('namePrefix')), 'ZipDeploy')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "appUrl": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'secure-upload-infrastructure'), '2025-04-01').outputs.appUrl.value]"
+    },
+    "appName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'secure-upload-infrastructure'), '2025-04-01').outputs.appName.value]"
+    },
+    "storageAccount": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'secure-upload-infrastructure'), '2025-04-01').outputs.storageAccount.value]"
+    },
+    "otpTableName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'secure-upload-infrastructure'), '2025-04-01').outputs.otpTableName.value]"
+    },
+    "nextSteps": {
+      "type": "string",
+      "value": "Verify private SMTP DNS/routes and mailbox delivery, configure programs, and complete the acceptance checklist in DEPLOY.md."
+    }
+  }
+}

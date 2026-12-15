@@ -6,7 +6,7 @@ param namePrefix string
 @secure()
 param defenderEventKey string
 @minValue(1)
-param defenderScanCapGB int = 2500
+param defenderScanCapGB int = 100
 
 resource web 'Microsoft.Web/sites@2024-04-01' existing = { name: '${namePrefix}-web' }
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' existing = { name: '${namePrefix}st' }
